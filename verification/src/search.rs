@@ -11,8 +11,10 @@ use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
 use systemscope_contracts::trace::TraceRecord;
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
+use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::script::{EventId, Script};
 use systemscope_runtime::search::{Bounds, Child, children};
 
@@ -38,6 +40,10 @@ pub trait Guide: Sync {
     fn weight(&self, _item: &Self::Item) -> u64 {
         1
     }
+    /// Appends an item's canonical encoding, for a saved search state.
+    fn encode(&self, item: &Self::Item, e: &mut Encoder);
+    /// Reads one item [`Guide::encode`] wrote.
+    fn decode(&self, d: &mut Decoder<'_>) -> Result<Self::Item, DecodeError>;
 }
 
 /// Reads one run's events in order.
@@ -66,6 +72,10 @@ impl Guide for Unguided {
     type Item = ();
     fn reader(&self) -> Box<dyn Reader<()>> {
         Box::new(Unguided)
+    }
+    fn encode(&self, _: &(), _: &mut Encoder) {}
+    fn decode(&self, _: &mut Decoder<'_>) -> Result<(), DecodeError> {
+        Ok(())
     }
 }
 
@@ -399,6 +409,225 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         }
         Ok(())
     }
+
+    /// Appends the canonical encoding of the state: the format, the parameters, the
+    /// frontier in its order, the explored scripts, the coverage ascending, the rounds,
+    /// and the scripts taken. The store is not part of it.
+    pub fn encode<G: Guide<Item = I>>(&self, guide: &G, e: &mut Encoder) {
+        e.str(STATE_FORMAT);
+        let b = &self.params.bounds;
+        e.len(b.deviations);
+        e.u64(b.delay);
+        e.u64(b.shift);
+        e.u128(b.scope.0);
+        e.len(b.asynchronous.len());
+        for &c in &b.asynchronous {
+            e.u32(c);
+        }
+        e.len(self.params.round);
+        e.u64(self.params.runs);
+        e.len(self.frontier.len());
+        for entry in &self.frontier {
+            entry.script.encode(e);
+            encode_branch(entry.branch, e);
+            e.bool(entry.parent.is_some());
+            if let Some(parent) = entry.parent {
+                e.len(parent);
+            }
+            e.len(entry.sibling);
+            e.len(entry.candidates.len());
+            for c in &entry.candidates {
+                guide.encode(c, e);
+            }
+        }
+        e.len(self.explored.len());
+        for x in &self.explored {
+            x.script.encode(e);
+            encode_branch(x.branch, e);
+            match &x.class {
+                Class::Duplicate => e.u8(0),
+                Class::Agreed => e.u8(1),
+                Class::Diverged(ordinal) => {
+                    e.u8(2);
+                    e.u64(*ordinal);
+                }
+                Class::Failed(msg) => {
+                    e.u8(3);
+                    e.str(msg);
+                }
+            }
+            e.bool(x.truncated);
+        }
+        e.len(self.coverage.len());
+        for c in &self.coverage {
+            guide.encode(c, e);
+        }
+        e.u64(self.rounds);
+        e.u64(self.taken);
+    }
+
+    /// The canonical bytes of the state.
+    pub fn to_bytes<G: Guide<Item = I>>(&self, guide: &G) -> Vec<u8> {
+        let mut e = Encoder::new();
+        self.encode(guide, &mut e);
+        e.into_bytes()
+    }
+
+    /// Reads a state [`Search::encode`] wrote, refusing one no search reaches at a round
+    /// boundary: a parent or a branch point where there is none, candidates or coverage
+    /// out of order, or a count of scripts taken that is not the scripts explored.
+    pub fn decode<G: Guide<Item = I>>(
+        guide: &G,
+        d: &mut Decoder<'_>,
+    ) -> Result<Search<I>, DecodeError> {
+        if d.str()? != STATE_FORMAT {
+            return Err(invalid("search state format"));
+        }
+        let deviations = d.len()?;
+        let delay = d.u64()?;
+        let shift = d.u64()?;
+        let scope = LinkSet(d.u128()?);
+        let count = d.len()?;
+        let asynchronous = (0..count).map(|_| d.u32()).collect::<Result<_, _>>()?;
+        let params = Params {
+            bounds: Bounds {
+                deviations,
+                delay,
+                shift,
+                scope,
+                asynchronous,
+            },
+            round: d.len()?,
+            runs: d.u64()?,
+        };
+        let count = d.len()?;
+        let mut frontier = Vec::new();
+        for _ in 0..count {
+            let script = Script::decode(d)?;
+            let branch = decode_branch(d)?;
+            let parent = if d.bool()? { Some(d.len()?) } else { None };
+            let sibling = d.len()?;
+            let candidates = decode_items(guide, d)?;
+            if parent.is_some() != branch.is_some() {
+                return Err(invalid("a frontier entry's parent"));
+            }
+            frontier.push(Entry {
+                script,
+                branch,
+                parent,
+                sibling,
+                candidates,
+            });
+        }
+        let count = d.len()?;
+        let mut explored = Vec::new();
+        for i in 0..count {
+            let script = Script::decode(d)?;
+            let branch = decode_branch(d)?;
+            let class = match d.u8()? {
+                0 => Class::Duplicate,
+                1 => Class::Agreed,
+                2 => Class::Diverged(d.u64()?),
+                3 => Class::Failed(d.str()?.to_owned()),
+                tag => {
+                    return Err(DecodeError::InvalidTag {
+                        what: "a run's class",
+                        tag,
+                    });
+                }
+            };
+            if branch.is_some() == (i == 0) {
+                return Err(invalid("an explored script's branch point"));
+            }
+            explored.push(Explored {
+                script,
+                branch,
+                class,
+                truncated: d.bool()?,
+            });
+        }
+        if frontier
+            .iter()
+            .any(|e| e.parent.is_some_and(|p| p >= explored.len()))
+        {
+            return Err(invalid("a frontier entry's parent"));
+        }
+        let coverage = decode_items(guide, d)?.into_iter().collect();
+        let rounds = d.u64()?;
+        let taken = d.u64()?;
+        if usize::try_from(taken).ok() != Some(explored.len()) {
+            return Err(invalid("the scripts taken"));
+        }
+        Ok(Search {
+            params,
+            frontier,
+            explored,
+            coverage,
+            rounds,
+            taken,
+        })
+    }
+
+    /// Reads exactly one state from `bytes`.
+    pub fn from_bytes<G: Guide<Item = I>>(
+        guide: &G,
+        bytes: &[u8],
+    ) -> Result<Search<I>, DecodeError> {
+        let mut d = Decoder::new(bytes);
+        let search = Search::decode(guide, &mut d)?;
+        d.finish()?;
+        Ok(search)
+    }
+}
+
+/// The format of a saved search state.
+const STATE_FORMAT: &str = "systemscope-search-1";
+
+/// Why a decoded search state is not one a search reaches.
+fn invalid(what: &'static str) -> DecodeError {
+    DecodeError::InvalidTag { what, tag: 0 }
+}
+
+/// Appends an optional branch point: whether it is present, then its position, kind,
+/// and identity.
+fn encode_branch(branch: Option<BranchPoint>, e: &mut Encoder) {
+    e.bool(branch.is_some());
+    if let Some(b) = branch {
+        e.u64(b.at);
+        e.u8(b.kind);
+        b.id.encode(e);
+    }
+}
+
+/// Reads what [`encode_branch`] wrote.
+fn decode_branch(d: &mut Decoder<'_>) -> Result<Option<BranchPoint>, DecodeError> {
+    if !d.bool()? {
+        return Ok(None);
+    }
+    let at = d.u64()?;
+    let kind = d.u8()?;
+    if kind > 1 {
+        return Err(DecodeError::InvalidTag {
+            what: "a branch point's kind",
+            tag: kind,
+        });
+    }
+    let id = EventId::decode(d)?;
+    Ok(Some(BranchPoint { at, kind, id }))
+}
+
+/// Reads a count and that many items, strictly ascending.
+fn decode_items<G: Guide>(guide: &G, d: &mut Decoder<'_>) -> Result<Vec<G::Item>, DecodeError> {
+    let count = d.len()?;
+    let mut items: Vec<G::Item> = Vec::new();
+    for _ in 0..count {
+        let item = guide.decode(d)?;
+        if items.last().is_some_and(|last| *last >= item) {
+            return Err(invalid("items out of order"));
+        }
+        items.push(item);
+    }
+    Ok(items)
 }
 
 /// One job's output, or the driver's error.

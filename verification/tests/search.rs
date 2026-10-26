@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use common::{config, pair_backend, pair_scenario, profile};
+use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
 use systemscope_contracts::trace::TraceRecord;
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
@@ -207,6 +208,13 @@ impl Guide for Counts {
     fn weight(&self, item: &(u32, u64)) -> u64 {
         item.1 % 100
     }
+    fn encode(&self, item: &(u32, u64), e: &mut Encoder) {
+        e.u32(item.0);
+        e.u64(item.1);
+    }
+    fn decode(&self, d: &mut Decoder<'_>) -> Result<(u32, u64), DecodeError> {
+        Ok((d.u32()?, d.u64()?))
+    }
 }
 
 impl Reader<(u32, u64)> for CountReader {
@@ -404,4 +412,97 @@ fn a_run_past_the_event_limit_is_truncated_and_extended_where_it_ran() {
             .iter()
             .all(|e| matches!(e.class, Class::Failed(_)) || e.branch.is_some())
     );
+    // Truncated runs and failures survive a saved state.
+    let bytes = search.to_bytes(&Unguided);
+    assert_eq!(Search::from_bytes(&Unguided, &bytes).unwrap(), search);
+}
+
+/// The state's canonical bytes after the whole `mixed(2, 2)` search under `Counts`, a
+/// committed expectation: the same on every host.
+const EXPECTED_STATE: &str = "fdeb0f6ab113aeb21f4fe6ce870df7488532d7ad78283b41ccaf8d21cd0f8e56";
+
+#[test]
+fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
+    let store = StoreParams {
+        interval: 1000,
+        memory: usize::MAX,
+    };
+    let target = target(&Counts, config());
+    // Exhausted, and with a run budget that expires mid-round.
+    for runs in [u64::MAX, 7] {
+        let p = params(mixed(2, 2), 4, runs);
+        let base = searched(&Counts, p.clone(), NO_FORKS, 1);
+        let mut search = Search::new(p, Script::default());
+        while !search.done() {
+            let bytes = search.to_bytes(&Counts);
+            let resumed = Search::from_bytes(&Counts, &bytes).unwrap();
+            assert_eq!(resumed, search);
+            assert_eq!(resumed.to_bytes(&Counts), bytes);
+            search = resumed;
+            search
+                .round(&target, &mut Store::default(), store, 2)
+                .unwrap();
+        }
+        assert_eq!(search, base, "{runs}");
+        if runs == u64::MAX {
+            let digest = blake3::hash(&search.to_bytes(&Counts));
+            assert_eq!(digest.to_hex().as_str(), EXPECTED_STATE);
+        }
+    }
+}
+
+type CountSearch = Search<(u32, u64)>;
+
+#[test]
+fn a_state_no_search_reaches_is_refused() {
+    let search = searched(&Counts, params(mixed(2, 2), 4, 5), NO_FORKS, 1);
+    assert!(search.explored.len() > 1 && !search.frontier.is_empty());
+    let bytes = search.to_bytes(&Counts);
+    for n in 0..bytes.len() {
+        assert!(Search::from_bytes(&Counts, &bytes[..n]).is_err(), "{n}");
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(
+        Search::from_bytes(&Counts, &longer),
+        Err(DecodeError::TrailingBytes)
+    );
+    let refused = |what: &str, change: &dyn Fn(&mut CountSearch)| {
+        let mut s = search.clone();
+        change(&mut s);
+        assert!(
+            Search::from_bytes(&Counts, &s.to_bytes(&Counts)).is_err(),
+            "{what}"
+        );
+    };
+    refused("a parent not explored", &|s| {
+        s.frontier[0].parent = Some(s.explored.len());
+    });
+    refused("a child without a parent", &|s| s.frontier[0].parent = None);
+    refused("candidates out of order", &|s| {
+        let e = s
+            .frontier
+            .iter_mut()
+            .find(|e| e.candidates.len() > 1)
+            .unwrap();
+        e.candidates.reverse();
+    });
+    refused("a candidate twice", &|s| {
+        let e = &mut s.frontier[0];
+        let c = e.candidates[0];
+        e.candidates.insert(0, c);
+    });
+    refused("a root with a branch point", &|s| {
+        s.explored[0].branch = s.explored[1].branch;
+    });
+    refused("a child without a branch point", &|s| {
+        s.explored[1].branch = None
+    });
+    refused("scripts taken but not explored", &|s| s.taken += 1);
+    refused("a branch point of no kind", &|s| {
+        s.frontier[0].branch.as_mut().unwrap().kind = 2;
+    });
+    let mut other = bytes.clone();
+    other[4] ^= 1;
+    assert!(Search::from_bytes(&Counts, &other).is_err());
 }
