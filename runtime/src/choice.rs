@@ -21,7 +21,7 @@ use crate::jitter::{LinkSet, MessageId};
 use systemscope_contracts::event::EventKey;
 
 use crate::runtime::{Dispatched, Runtime, RuntimeError};
-use crate::script::{EventId, WakeId};
+use crate::script::{EventId, Origin, WakeId};
 
 /// One dispatched event and what its handler scheduled.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +45,9 @@ pub struct Recording {
     /// The events pending when the run stopped, in dispatch order: empty until
     /// [`Recording::stop`].
     pub pending: Vec<(EventKey, EventId)>,
+    /// The origins of the events scheduled in cycles since the recording began, by
+    /// counter ascending ([`Runtime::origins`]).
+    pub origins: Vec<(u64, Origin)>,
 }
 
 impl Recording {
@@ -55,6 +58,7 @@ impl Recording {
             init: 0..rt.next_sequence(),
             steps: Vec::new(),
             pending: Vec::new(),
+            origins: rt.origins().to_vec(),
         }
     }
 
@@ -66,6 +70,7 @@ impl Recording {
             init: 0..rt.next_sequence(),
             steps: Vec::new(),
             pending: Vec::new(),
+            origins: Vec::new(),
         }
     }
 
@@ -79,7 +84,22 @@ impl Recording {
             event,
             scheduled: before..rt.next_sequence(),
         });
+        self.origins.extend_from_slice(rt.origins());
         Ok(self.steps.last())
+    }
+
+    /// The origin of the event with `counter`, if it was scheduled in cycles since the
+    /// recording began.
+    pub fn origin(&self, counter: u64) -> Option<&Origin> {
+        let i = self.origins.binary_search_by_key(&counter, |o| o.0).ok()?;
+        Some(&self.origins[i].1)
+    }
+
+    /// The origins of the events scheduled in `counters`, such as a step's.
+    pub fn origins_in(&self, counters: Range<u64>) -> &[(u64, Origin)] {
+        let from = self.origins.partition_point(|o| o.0 < counters.start);
+        let to = self.origins.partition_point(|o| o.0 < counters.end);
+        &self.origins[from..to]
     }
 
     /// Ends the recording where `rt`'s run reached its stop rule, keeping the events

@@ -11,15 +11,16 @@ use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
 use systemscope_contracts::trace::TraceRecord;
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
-use systemscope_runtime::script::Script;
-use systemscope_runtime::search::{Bounds, children};
+use systemscope_runtime::orders::{Order, OrderReader, Reach, Source};
+use systemscope_runtime::script::{EventId, Origin, Script};
+use systemscope_runtime::search::{Bounds, Child, children};
 use systemscope_verify::backend::{Backend, Side, run};
 use systemscope_verify::case::{BackendRunConfig, InputVariant};
 use systemscope_verify::compare::{StreamResult, Verdict, compare_recordings};
 use systemscope_verify::profile::{Plan, plan};
 use systemscope_verify::runtime::RuntimeBackend;
 use systemscope_verify::search::{
-    Class, Guide, Params, Reader, Search, Store, StoreParams, Target, Unguided,
+    Class, Conflicts, Guide, Params, Reader, Search, Store, StoreParams, Target, Unguided,
 };
 
 fn the_plan() -> Plan {
@@ -186,8 +187,9 @@ fn the_driver_runs_every_script_of_the_tree_once_and_judges_it() {
 }
 
 /// Counts each component's events: an event covers its component's count `n`, and
-/// `100 + n` if it is the first of its tick, else `200 + n`; each event offers both, with
-/// weight `n`, so a pick offers the picked event's and the default's. Its counts and the
+/// `100 + n` if it is the first of its tick, else `200 + n`, each with weight `n`. A
+/// child's candidates are both for each wake its deviation moves that the parent
+/// dispatched, so a pick offers the picked event's and the default's. Its counts and the
 /// last tick are state across event boundaries.
 struct Counts;
 
@@ -215,15 +217,46 @@ impl Guide for Counts {
     fn decode(&self, d: &mut Decoder<'_>) -> Result<(u32, u64), DecodeError> {
         Ok((d.u32()?, d.u64()?))
     }
+    fn candidates(&self, child: &Child, parent: &Choices) -> Result<Vec<(u32, u64)>, String> {
+        Ok(moved(child)
+            .into_iter()
+            .filter(|&id| parent.steps.iter().any(|s| s.event.id == Some(id)))
+            .flat_map(|id| match id {
+                // A counter's `n`-th event is its wake `n - 1`: one is pending at a time.
+                EventId::Wake { component, ordinal } => {
+                    vec![(component, 101 + ordinal), (component, 201 + ordinal)]
+                }
+                EventId::Msg { .. } => Vec::new(),
+            })
+            .collect())
+    }
+}
+
+/// The events a child's new deviation moves: the delayed message, the shifted wake, or
+/// the picked event and the default.
+fn moved(child: &Child) -> Vec<EventId> {
+    let id = child.branch.id;
+    if child.branch.kind != 0 {
+        return vec![id];
+    }
+    let picked = child
+        .script
+        .picks
+        .iter()
+        .find(|(default, _)| *default == id)
+        .and_then(|(_, events)| events.last())
+        .copied();
+    picked.into_iter().chain([id]).collect()
 }
 
 impl Reader<(u32, u64)> for CountReader {
     fn read(
         &mut self,
         step: &Step,
+        _: &[(u64, Origin)],
         records: &[TraceRecord],
         covered: &mut BTreeSet<(u32, u64)>,
-    ) -> Vec<(u32, u64)> {
+    ) -> Result<(), String> {
         assert!(records.iter().any(|r| r.kind == "t.step"));
         let c = step.event.target.0;
         self.counts[c as usize] += 1;
@@ -233,7 +266,7 @@ impl Reader<(u32, u64)> for CountReader {
         let first = self.last != Some(tick);
         covered.insert((c, if first { 100 } else { 200 } + n));
         self.last = Some(tick);
-        vec![(c, 100 + n), (c, 200 + n)]
+        Ok(())
     }
     fn save(&self) -> Vec<u8> {
         let last = self.last.unwrap_or(u64::MAX);
@@ -449,6 +482,71 @@ fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
             assert_eq!(digest.to_hex().as_str(), EXPECTED_STATE);
         }
     }
+}
+
+/// The guide of §11.1's orders within `bounds` on the pair scenario's session.
+fn conflicts(bounds: &Bounds) -> Conflicts {
+    let (b, _) = stepped(&Script::default());
+    Conflicts::new(bounds.clone(), &b.runtime().unwrap().trace_header())
+}
+
+#[test]
+fn the_conflicts_guide_reads_forked_and_resumed_searches_as_uninterrupted_ones() {
+    let p = params(mixed(2, 2), 4, u64::MAX);
+    let guide = conflicts(&p.bounds);
+    let base = searched(&guide, p.clone(), NO_FORKS, 1);
+    assert!(base.exhausted());
+    // Counter 0 wakes each cycle and its wakes shift by up to 2 cycles, so consecutive
+    // ones conflict; counter 1's are not shifted and share no tie group.
+    let wakes = Order {
+        component: 0,
+        first: Source::Wake,
+        second: Source::Wake,
+    };
+    assert_eq!(base.coverage, BTreeSet::from([wakes]));
+    // The guide's reader, resumed from its state at every event boundary, reads the run
+    // from init as the runtime's reader does: the same state at each boundary.
+    let (b, rec) = stepped(&Script::default());
+    let header = b.runtime().unwrap().trace_header();
+    let reach = Reach::new(p.bounds.clone(), header.clock_domains, header.links);
+    let mut direct = OrderReader::new(reach);
+    let mut reader = guide.reader();
+    direct.scheduled(rec.origins_in(rec.init.clone()));
+    reader.start(rec.origins_in(rec.init.clone()));
+    let (mut expected, mut covered) = (BTreeSet::new(), BTreeSet::new());
+    for step in &rec.steps {
+        assert_eq!(reader.save(), direct.save());
+        let mut resumed = guide.reader();
+        resumed.load(&reader.save()).unwrap();
+        reader = resumed;
+        let origins = rec.origins_in(step.scheduled.clone());
+        direct.read(step, origins, &mut expected).unwrap();
+        reader.read(step, origins, &[], &mut covered).unwrap();
+    }
+    assert_eq!(reader.save(), direct.save());
+    assert_eq!((&covered, &expected), (&base.coverage, &base.coverage));
+    let store = StoreParams {
+        interval: 1000,
+        memory: usize::MAX,
+    };
+    for threads in [1, 3] {
+        assert_eq!(
+            searched(&guide, p.clone(), store, threads),
+            base,
+            "{threads}"
+        );
+    }
+    let target = target(&guide, config());
+    let mut search = Search::new(p, Script::default());
+    while !search.done() {
+        let bytes = search.to_bytes(&guide);
+        search = Search::from_bytes(&guide, &bytes).unwrap();
+        assert_eq!(search.to_bytes(&guide), bytes);
+        search
+            .round(&target, &mut Store::default(), store, 2)
+            .unwrap();
+    }
+    assert_eq!(search, base);
 }
 
 type CountSearch = Search<(u32, u64)>;

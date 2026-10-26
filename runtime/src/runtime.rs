@@ -32,7 +32,7 @@ use systemscope_contracts::trace::{
 use crate::jitter::{Jitter, JitterState};
 use crate::rng::Xoshiro256StarStar;
 use crate::scheduler::{Scheduler, SchedulerConfig};
-use crate::script::{EventId, Script, ScriptState};
+use crate::script::{EventId, Origin, Script, ScriptState};
 use crate::trace::{ResumeError, Trace, check_prefix, dispatch_record};
 
 /// Settings fixed for the lifetime of a session.
@@ -194,6 +194,9 @@ pub struct Runtime {
     observers: Vec<Box<dyn Observer>>,
     /// Observe points, outside the event queue: they consume no sequence numbers.
     observe_points: BTreeSet<Tick>,
+    /// The origins of the events scheduled in cycles by the last dispatch, or by `init`
+    /// before any, in a scripted session. Never snapshotted or read by the simulation.
+    origins: Vec<(u64, Origin)>,
 }
 
 /// Absorbs one event into an execution digest: `H(digest ‖ canonical(ev))`.
@@ -258,6 +261,7 @@ impl Runtime {
             emitted: Vec::new(),
             observers: Vec::new(),
             observe_points: BTreeSet::new(),
+            origins: Vec::new(),
         }
     }
 
@@ -316,6 +320,12 @@ impl Runtime {
     /// The sequence number the next scheduled event will receive.
     pub fn next_sequence(&self) -> u64 {
         self.scheduler.next_sequence()
+    }
+
+    /// The origins of the events scheduled in cycles by the last dispatch, or by `init`
+    /// before any, by counter ascending; empty in a session that is not scripted.
+    pub fn origins(&self) -> &[(u64, Origin)] {
+        &self.origins
     }
 
     /// The script and its identity counts, if the session is scripted.
@@ -505,6 +515,7 @@ impl Runtime {
     /// Pops and dispatches the next event, then shows it to the observers. Returns the
     /// event and whether any observer asked for a pause.
     fn dispatch(&mut self) -> Result<Option<(Dispatched, Control)>, RuntimeError> {
+        self.origins.clear();
         let default = self.scheduler.peek().and_then(|e| e.payload.id);
         let pick = default.and_then(|d| self.ready_pick(d));
         let popped = match pick {
@@ -660,6 +671,7 @@ impl Runtime {
             scheduler: &mut self.scheduler,
             jitter: self.jitter.as_mut(),
             script: self.script.as_mut(),
+            origins: &mut self.origins,
             rng: &mut self.rngs[index],
             trace: capturing.then_some(&mut self.emitted),
             at,
@@ -725,6 +737,8 @@ struct Ctx<'a> {
     scheduler: &'a mut Scheduler<Pending>,
     jitter: Option<&'a mut JitterState>,
     script: Option<&'a mut ScriptState>,
+    /// Where a scripted session's origins go.
+    origins: &'a mut Vec<(u64, Origin)>,
     rng: &'a mut Xoshiro256StarStar,
     /// Where records go, or `None` when nothing captures them. Write-only for the component.
     trace: Option<&'a mut Vec<TraceRecord>>,
@@ -798,7 +812,7 @@ impl Ctx<'_> {
                 tick,
                 phase,
             };
-            return send.scripted(script, self.scheduler, delivery, self.clock, self.domains);
+            return send.scripted(script, self.scheduler, self.origins, delivery, self.domains);
         }
         let pending = Pending {
             source: self.me,
@@ -827,61 +841,44 @@ impl Ctx<'_> {
         };
         let next = count.checked_add(1).ok_or(SimError::SequenceOverflow)?;
         let shift = script.shift((self.me.0, count));
+        let origin = match when {
+            ScheduleWhen::Cycles { domain, k } => Some(Origin::Wake {
+                domain,
+                now: self.scheduler.now(),
+                phase: self.scheduler.phase(),
+                k,
+            }),
+            _ => None,
+        };
         let mut duplicate = false;
         if shift != 0 {
+            let Some(origin) = origin else {
+                return Err(SimError::ComponentFault(
+                    "script: a shifted wake is not scheduled in cycles",
+                ));
+            };
             // The tick one cycle nearer gives, the unshifted one for 1. A shift's tick moves
             // with `s` and stops at an earlier wake's floor, so it equals a nearer one's
             // exactly when it equals this one's. The floor is not the parent's tick, so
             // the parent's would not do.
             let nearer = match shift - shift.signum() {
                 0 => tick,
-                s => shifted(when, s, phase, self.scheduler, self.clock, self.domains)?,
+                s => origin.shifted(s, phase, self.domains)?,
             };
-            tick = shifted(when, shift, phase, self.scheduler, self.clock, self.domains)?;
+            tick = origin.shifted(shift, phase, self.domains)?;
             duplicate = tick == nearer;
         }
         pending.id = Some(id);
-        self.scheduler.schedule(tick, phase, pending)?;
+        let key = self.scheduler.schedule(tick, phase, pending)?;
+        if let Some(origin) = origin {
+            self.origins.push((key.sequence, origin));
+        }
         script.wakes[self.me.0 as usize] = next;
         if duplicate {
             script.duplicated(id);
         }
         Ok(())
     }
-}
-
-/// The tick of a wake for `when` shifted by `shift` cycles of the domain it names
-/// (`docs/m6-design.md` §7.6). An earlier wake goes no earlier than 0 cycles, the
-/// domain's next edge, and to the next tick if that edge is now and `phase` is past.
-fn shifted(
-    when: ScheduleWhen,
-    shift: i64,
-    phase: Phase,
-    scheduler: &Scheduler<Pending>,
-    clock: &SimulationClock,
-    domains: &[ClockDomain],
-) -> Result<Tick, SimError> {
-    let ScheduleWhen::Cycles { domain, k } = when else {
-        return Err(SimError::ComponentFault(
-            "script: a shifted wake is not scheduled in cycles",
-        ));
-    };
-    let k = if shift > 0 {
-        k.checked_add(shift.unsigned_abs())
-            .ok_or(SimError::Time(TimeError::TimeOverflow))?
-    } else {
-        k.saturating_sub(shift.unsigned_abs())
-    };
-    let now = scheduler.now();
-    let tick = resolve(ScheduleWhen::Cycles { domain, k }, now, clock, domains)?;
-    if tick == now && phase < scheduler.phase() {
-        return Ok(Tick(
-            now.0
-                .checked_add(1)
-                .ok_or(SimError::Time(TimeError::TimeOverflow))?,
-        ));
-    }
-    Ok(tick)
 }
 
 /// A message send, resolved up to its link latency.
@@ -902,8 +899,8 @@ impl Send {
         self,
         script: &mut ScriptState,
         scheduler: &mut Scheduler<Pending>,
+        origins: &mut Vec<(u64, Origin)>,
         delivery: Delivered,
-        clock: &SimulationClock,
         domains: &[ClockDomain],
     ) -> Result<(), SimError> {
         let Send {
@@ -919,19 +916,18 @@ impl Send {
         // The undelayed tick, before the lane's clamp. A delay's tick, `max(t + d, last)`,
         // grows with `d`, so it equals a smaller `d`'s exactly when it equals this one's.
         let undelayed = tick;
-        if extra > 0 {
-            let Some(LinkLatency::Cycles { domain, k }) = peer.latency else {
-                unreachable!("elaboration admits delays only on Cycles links");
-            };
-            let late = k
-                .checked_add(extra)
-                .ok_or(SimError::Time(TimeError::TimeOverflow))?;
-            tick = resolve(
-                ScheduleWhen::Cycles { domain, k: late },
+        let origin = match peer.latency {
+            Some(LinkLatency::Cycles { domain, k }) => Some(Origin::Message {
+                domain,
                 sent,
-                clock,
-                domains,
-            )?;
+                k,
+                last: lane.last_tick(),
+            }),
+            _ => None,
+        };
+        if extra > 0 {
+            let origin = origin.expect("elaboration admits delays only on Cycles links");
+            tick = origin.delayed(extra, domains)?;
         }
         let tick = tick.max(lane.last_tick());
         let duplicate = extra > 0 && undelayed.max(lane.last_tick()) == tick;
@@ -948,6 +944,9 @@ impl Send {
             id: Some(id),
         };
         let key = scheduler.schedule(tick, phase, pending)?;
+        if let Some(origin) = origin {
+            origins.push((key.sequence, origin));
+        }
         script.lanes[link as usize][usize::from(dir)] = crate::script::Lane {
             sent: next,
             last: Some(key),

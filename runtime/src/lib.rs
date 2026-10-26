@@ -5,6 +5,7 @@
 pub mod choice;
 pub mod export;
 pub mod jitter;
+pub mod orders;
 pub mod rng;
 pub mod runtime;
 pub mod scheduler;

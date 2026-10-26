@@ -14,8 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
-use systemscope_contracts::event::EventKey;
-use systemscope_contracts::time::Tick;
+use systemscope_contracts::error::SimError;
+use systemscope_contracts::event::{EventKey, Phase};
+use systemscope_contracts::time::{ClockDomain, ClockDomainId, Tick, TimeError};
 
 use crate::jitter::MessageId;
 
@@ -98,6 +99,92 @@ pub struct Script {
     /// while `default` is the default event, at least one. Ascending by default; no
     /// identity twice, as a default or an event.
     pub picks: Vec<(EventId, Vec<EventId>)>,
+}
+
+/// What the runtime computes an event's delayed or shifted tick from
+/// (`docs/m6-design.md` §11.2), for an event scheduled in cycles. No trace record holds
+/// it, so a recording keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A message on a `Cycles` link.
+    Message {
+        /// The link's clock domain.
+        domain: ClockDomainId,
+        /// The send tick, before the latency.
+        sent: Tick,
+        /// The link's latency in cycles.
+        k: u64,
+        /// The lane's latest delivery tick when it was sent.
+        last: Tick,
+    },
+    /// A wake scheduled in cycles.
+    Wake {
+        /// The domain it names.
+        domain: ClockDomainId,
+        /// The tick it was scheduled at.
+        now: Tick,
+        /// The phase it was scheduled in.
+        phase: Phase,
+        /// The cycles ahead it was scheduled.
+        k: u64,
+    },
+}
+
+impl Origin {
+    /// A message's tick delayed by `d` cycles, `d` at least 1: its latency and `d`
+    /// cycles after its send tick, raised to the lane's latest delivery (§7.3).
+    pub fn delayed(&self, d: u64, domains: &[ClockDomain]) -> Result<Tick, SimError> {
+        let Origin::Message {
+            domain,
+            sent,
+            k,
+            last,
+        } = *self
+        else {
+            return Err(SimError::ComponentFault("script: a delay of a wake"));
+        };
+        let late = k.checked_add(d).ok_or(TimeError::TimeOverflow)?;
+        Ok(cycles_after(domains, domain, sent, late)?.max(last))
+    }
+
+    /// A wake's tick shifted by `s` cycles, for a wake of `phase` (§7.6): no earlier
+    /// than 0 cycles, the domain's next edge, and to the next tick if that edge is the
+    /// scheduling tick and `phase` is before the scheduling phase.
+    pub fn shifted(&self, s: i64, phase: Phase, domains: &[ClockDomain]) -> Result<Tick, SimError> {
+        let Origin::Wake {
+            domain,
+            now,
+            phase: current,
+            k,
+        } = *self
+        else {
+            return Err(SimError::ComponentFault("script: a shift of a message"));
+        };
+        let k = if s > 0 {
+            k.checked_add(s.unsigned_abs())
+                .ok_or(TimeError::TimeOverflow)?
+        } else {
+            k.saturating_sub(s.unsigned_abs())
+        };
+        let tick = cycles_after(domains, domain, now, k)?;
+        if tick == now && phase < current {
+            return Ok(Tick(now.0.checked_add(1).ok_or(TimeError::TimeOverflow)?));
+        }
+        Ok(tick)
+    }
+}
+
+/// The tick `k` cycles of `domain` after the first edge at or after `now`.
+fn cycles_after(
+    domains: &[ClockDomain],
+    domain: ClockDomainId,
+    now: Tick,
+    k: u64,
+) -> Result<Tick, SimError> {
+    Ok(domains
+        .get(domain.0 as usize)
+        .ok_or(SimError::UnknownClockDomain(domain))?
+        .cycles_after(now, k)?)
 }
 
 /// Why a script is not canonical.

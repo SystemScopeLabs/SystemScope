@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
-use systemscope_contracts::trace::TraceRecord;
+use systemscope_contracts::trace::{TraceHeader, TraceRecord};
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
-use systemscope_runtime::script::{EventId, Script};
+use systemscope_runtime::orders::{Order, OrderReader, Reach};
+use systemscope_runtime::script::{EventId, Origin, Script};
 use systemscope_runtime::search::{Bounds, Child, children};
 
 use crate::backend::Backend;
@@ -36,6 +37,12 @@ pub trait Guide: Sync {
     }
     /// A reader of one run, from its initial state.
     fn reader(&self) -> Box<dyn Reader<Self::Item>>;
+    /// The items `child`'s new deviation could cover, from its parent's recording
+    /// (`docs/m6-design.md` §11.2): the same whether the parent ran from init or from a
+    /// checkpoint before the child's branch point.
+    fn candidates(&self, _child: &Child, _parent: &Choices) -> Result<Vec<Self::Item>, String> {
+        Ok(Vec::new())
+    }
     /// An item's weight in a score.
     fn weight(&self, _item: &Self::Item) -> u64 {
         1
@@ -48,9 +55,17 @@ pub trait Guide: Sync {
 
 /// Reads one run's events in order.
 pub trait Reader<I> {
-    /// Reads a dispatched event and the trace records its dispatch emitted: adds the
-    /// items it covers to `covered`, and returns the candidate items its deviation offers.
-    fn read(&mut self, step: &Step, records: &[TraceRecord], covered: &mut BTreeSet<I>) -> Vec<I>;
+    /// Takes the origins of the events `init` scheduled, in a run from init.
+    fn start(&mut self, _origins: &[(u64, Origin)]) {}
+    /// Reads a dispatched event, the origins of the events its dispatch scheduled, and
+    /// the trace records it emitted, and adds the items it covers to `covered`.
+    fn read(
+        &mut self,
+        step: &Step,
+        origins: &[(u64, Origin)],
+        records: &[TraceRecord],
+        covered: &mut BTreeSet<I>,
+    ) -> Result<(), String>;
     /// The state it holds across the current event boundary, as bytes; empty when none.
     fn save(&self) -> Vec<u8> {
         Vec::new()
@@ -80,8 +95,70 @@ impl Guide for Unguided {
 }
 
 impl Reader<()> for Unguided {
-    fn read(&mut self, _: &Step, _: &[TraceRecord], _: &mut BTreeSet<()>) -> Vec<()> {
-        Vec::new()
+    fn read(
+        &mut self,
+        _: &Step,
+        _: &[(u64, Origin)],
+        _: &[TraceRecord],
+        _: &mut BTreeSet<()>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The guide of conflicting-pair orders (`docs/m6-design.md` §11.1, §11.2): the orders of
+/// two sources' events at a component that one deviation within the bounds reaches,
+/// each of weight 1.
+pub struct Conflicts {
+    reach: Reach,
+}
+
+impl Conflicts {
+    /// The orders one deviation within `bounds`, the search's own, reaches on a session
+    /// of `header`'s clock domains and links.
+    pub fn new(bounds: Bounds, header: &TraceHeader) -> Conflicts {
+        Conflicts {
+            reach: Reach::new(bounds, header.clock_domains.clone(), header.links.clone()),
+        }
+    }
+}
+
+impl Guide for Conflicts {
+    type Item = Order;
+    fn reader(&self) -> Box<dyn Reader<Order>> {
+        Box::new(OrderReader::new(self.reach.clone()))
+    }
+    fn candidates(&self, child: &Child, parent: &Choices) -> Result<Vec<Order>, String> {
+        self.reach
+            .candidates(child, parent)
+            .map_err(|e| e.to_string())
+    }
+    fn encode(&self, item: &Order, e: &mut Encoder) {
+        item.encode(e);
+    }
+    fn decode(&self, d: &mut Decoder<'_>) -> Result<Order, DecodeError> {
+        Order::decode(d)
+    }
+}
+
+impl Reader<Order> for OrderReader {
+    fn start(&mut self, origins: &[(u64, Origin)]) {
+        self.scheduled(origins);
+    }
+    fn read(
+        &mut self,
+        step: &Step,
+        origins: &[(u64, Origin)],
+        _: &[TraceRecord],
+        covered: &mut BTreeSet<Order>,
+    ) -> Result<(), String> {
+        OrderReader::read(self, step, origins, covered).map_err(|e| e.to_string())
+    }
+    fn save(&self) -> Vec<u8> {
+        OrderReader::save(self)
+    }
+    fn load(&mut self, state: &[u8]) -> Result<(), String> {
+        OrderReader::load(self, state).map_err(|e| e.to_string())
     }
 }
 
@@ -719,8 +796,10 @@ fn run_one<G: Guide>(
         Some(f) => Choices::after_checkpoint(runtime(&b), f.checkpoint.event_index),
         None => Choices::after_init(runtime(&b)),
     };
+    if from.is_none() {
+        reader.start(&rec.origins);
+    }
     let mut covered = BTreeSet::new();
-    let mut candidates: BTreeMap<EventId, Vec<G::Item>> = BTreeMap::new();
     let mut checkpoints = Vec::new();
     let mut truncated = false;
     let failure = loop {
@@ -754,12 +833,10 @@ fn run_one<G: Guide>(
             Ok(()) => {
                 let step = rec.steps.last().expect("a step was recorded");
                 let records = b.captured();
-                let offered = reader.read(step, &records, &mut covered);
-                if !offered.is_empty()
-                    && let Some(id) = step.event.id
-                {
-                    candidates.insert(id, offered);
-                }
+                let origins = rec.origins_in(step.scheduled.clone());
+                reader
+                    .read(step, origins, &records, &mut covered)
+                    .map_err(|why| EngineError::Internal(format!("reader: {why}")))?;
             }
             Err(e) => {
                 truncated = b.events().is_some_and(|n| n >= target.config.budget);
@@ -790,15 +867,15 @@ fn run_one<G: Guide>(
     let children = kids
         .into_iter()
         .map(|child| {
-            let offered = moved(&child)
+            let offered: BTreeSet<_> = target
+                .guide
+                .candidates(&child, &rec)
+                .map_err(|why| EngineError::Internal(format!("candidates: {why}")))?
                 .into_iter()
-                .filter_map(|id| candidates.get(&id))
-                .flatten()
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            (child, offered.into_iter().collect())
+                .collect();
+            Ok((child, offered.into_iter().collect()))
         })
-        .collect();
+        .collect::<Result<_, EngineError>>()?;
     Ok(Output {
         explored: explored(class, truncated),
         children,
@@ -811,23 +888,6 @@ fn run_one<G: Guide>(
 /// A started adapter's runtime.
 fn runtime(b: &RuntimeBackend) -> &systemscope_runtime::runtime::Runtime {
     b.runtime().expect("started")
-}
-
-/// The events a child's new deviation moves: the delayed message, the shifted wake, or
-/// the picked event and the default.
-fn moved(child: &Child) -> Vec<EventId> {
-    let id = child.branch.id;
-    if child.branch.kind != 0 {
-        return vec![id];
-    }
-    let picked = child
-        .script
-        .picks
-        .iter()
-        .find(|(default, _)| *default == id)
-        .and_then(|(_, events)| events.last())
-        .copied();
-    picked.into_iter().chain([id]).collect()
 }
 
 /// How `recording` compares with the reference, as M5 judges.

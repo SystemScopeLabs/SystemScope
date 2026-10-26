@@ -11,11 +11,12 @@
 //! them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use systemscope_contracts::canonical::Decoder;
 use systemscope_contracts::component::{
     Component, Delivered, InitContext, PortId, PortSpec, Role, SimContext,
 };
 use systemscope_contracts::error::SimError;
-use systemscope_contracts::event::{Phase, ScheduleWhen};
+use systemscope_contracts::event::{EventKey, Phase, ScheduleWhen};
 use systemscope_contracts::protocol::Message;
 use systemscope_contracts::protocol::mem::{self, MemMsg, TxnId};
 use systemscope_contracts::snapshot::{RestoreError, SnapshotReader, SnapshotWriter};
@@ -23,9 +24,10 @@ use systemscope_contracts::time::{ClockDomainId, Frequency, Rounding, Simulation
 use systemscope_contracts::topology::LinkLatency;
 use systemscope_runtime::choice::{BranchPoint, ChoicePoint, Recording, choice_points};
 use systemscope_runtime::jitter::LinkSet;
+use systemscope_runtime::orders::{Order as Pair, OrderReader, Reach, Source};
 use systemscope_runtime::runtime::{Dispatched, Runtime, SessionConfig};
 use systemscope_runtime::script::{EventId, Script};
-use systemscope_runtime::search::{Bounds, children};
+use systemscope_runtime::search::{Bounds, Child, children};
 use systemscope_runtime::topology::TopologyBuilder;
 
 /// Ticks per cycle of the only clock (1 GHz on the default 1 ps tick, at phase 0).
@@ -81,6 +83,11 @@ enum Behavior {
     /// Steps at cycles 1 to 4, each a cycle after the last; a message on port 0 is
     /// answered on port 1, in `COMPLETE`, with the steps taken so far.
     Worker { steps: u64 },
+    /// Wakes at cycle `k`, and 2 cycles after that if `again`; each wake sends on port 0
+    /// now in `phase`.
+    Sender { k: u64, phase: Phase, again: bool },
+    /// Wakes at cycles 1, 3, and 4, each from the last; accepts messages on ports 0 and 1.
+    Meet,
     /// Accepts everything.
     Sink,
 }
@@ -89,7 +96,11 @@ impl Behavior {
     fn roles(&self) -> Vec<Role> {
         use Role::{Initiator, Target};
         match self {
-            Behavior::Side | Behavior::Flag { .. } | Behavior::Timer { .. } => vec![Initiator],
+            Behavior::Side
+            | Behavior::Flag { .. }
+            | Behavior::Timer { .. }
+            | Behavior::Sender { .. } => vec![Initiator],
+            Behavior::Meet => vec![Target, Target],
             Behavior::Join { .. } => vec![Target, Target, Initiator],
             Behavior::Worker { .. } => vec![Target, Initiator],
             Behavior::Sink => vec![Target],
@@ -147,6 +158,17 @@ impl Behavior {
                 }
             }
             (Behavior::Worker { steps }, Input::Msg { .. }) => vec![send(1, *steps, Complete)],
+            (Behavior::Sender { k, .. }, Input::Init) => vec![wake(*k, 0, Request)],
+            (Behavior::Sender { phase, again, .. }, Input::Wake(token)) => {
+                let mut out = vec![send(0, token, *phase)];
+                if *again && token == 0 {
+                    out.push(wake(2, 1, Request));
+                }
+                out
+            }
+            (Behavior::Meet, Input::Init) => vec![wake(1, 0, Request)],
+            (Behavior::Meet, Input::Wake(0)) => vec![wake(2, 1, Request)],
+            (Behavior::Meet, Input::Wake(1)) => vec![wake(1, 2, Request)],
             _ => Vec::new(),
         }
     }
@@ -156,7 +178,7 @@ impl Behavior {
             Behavior::Join { count } | Behavior::Timer { count } => count,
             Behavior::Flag { flag } => u64::from(flag),
             Behavior::Worker { steps } => steps,
-            Behavior::Side | Behavior::Sink => 0,
+            Behavior::Side | Behavior::Sender { .. } | Behavior::Meet | Behavior::Sink => 0,
         }
     }
 
@@ -165,7 +187,7 @@ impl Behavior {
             Behavior::Join { count } | Behavior::Timer { count } => *count = value,
             Behavior::Flag { flag } => *flag = value != 0,
             Behavior::Worker { steps } => *steps = value,
-            Behavior::Side | Behavior::Sink => {}
+            Behavior::Side | Behavior::Sender { .. } | Behavior::Meet | Behavior::Sink => {}
         }
     }
 }
@@ -220,6 +242,31 @@ fn preemption() -> Topology {
         links: vec![(0, 0, 1, 0, None), (1, 1, 2, 0, Some(1))],
         scope: vec![1],
         asynchronous: vec![0],
+    }
+}
+
+/// Sources crossing at one asynchronous component, for §11.1's orders: a scoped message
+/// arriving at cycle 3 in `REQUEST`, in a tie group with the component's second wake;
+/// unscoped ones at cycles 2 and 4 in `COMPLETE`; and the component's wakes at cycles 1,
+/// 3, and 4.
+fn crossing() -> Topology {
+    Topology {
+        components: vec![
+            Behavior::Sender {
+                k: 1,
+                phase: Phase::Request,
+                again: false,
+            },
+            Behavior::Sender {
+                k: 1,
+                phase: Phase::Complete,
+                again: true,
+            },
+            Behavior::Meet,
+        ],
+        links: vec![(0, 0, 2, 0, Some(2)), (1, 0, 2, 1, Some(1))],
+        scope: vec![0],
+        asynchronous: vec![2],
     }
 }
 
@@ -356,6 +403,15 @@ fn record(topology: &Topology, script: &Script) -> (Recording, Vec<EventId>) {
     rt.init().unwrap();
     let mut rec = Recording::after_init(&rt);
     while rec.step(&mut rt).unwrap().is_some() {}
+    assert!(rec.origins.windows(2).all(|w| w[0].0 < w[1].0));
+    // The origins of `init` and of each step partition the recording's.
+    let mut parts = rec.origins_in(rec.init.clone()).to_vec();
+    for step in &rec.steps {
+        let part = rec.origins_in(step.scheduled.clone());
+        assert!(part.iter().all(|o| step.scheduled.contains(&o.0)));
+        parts.extend_from_slice(part);
+    }
+    assert_eq!(parts, rec.origins);
     let duplicates = rt.script().unwrap().duplicates().to_vec();
     (rec, duplicates)
 }
@@ -392,9 +448,13 @@ fn search(
     last: Option<BranchPoint>,
     out: &mut Vec<Reached>,
     duplicates: &mut usize,
+    passes: &mut usize,
 ) {
     let (rec, flagged) = record(topology, &script);
     assert_eq!(flagged, [], "{script:?}");
+    let header = platform(topology, &script).trace_header();
+    let domains = header.clock_domains.clone();
+    let reach = Reach::new(bounds.clone(), header.clock_domains, header.links);
     let children = children(&script, last, &rec, bounds).unwrap();
     out.push(Reached {
         order: order_of(
@@ -411,6 +471,36 @@ fn search(
     for child in children {
         let id = child.branch.id;
         let (child_rec, flagged) = record(topology, &child.script);
+        if child.branch.kind == 1 {
+            // The parent's origin of the event gives the child's tick (§11.2).
+            let step = rec.steps.iter().find(|s| s.event.id == Some(id)).unwrap();
+            let origin = rec.origin(step.event.key.sequence).unwrap();
+            let predicted = match id {
+                EventId::Msg { link, dir, ordinal } => {
+                    let d = child
+                        .script
+                        .delays
+                        .iter()
+                        .find(|d| d.0 == (link, dir, ordinal));
+                    origin.delayed(d.unwrap().1, &domains)
+                }
+                EventId::Wake { component, ordinal } => {
+                    let s = child
+                        .script
+                        .shifts
+                        .iter()
+                        .find(|s| s.0 == (component, ordinal));
+                    origin.shifted(s.unwrap().1, step.event.key.phase, &domains)
+                }
+            };
+            assert_eq!(
+                predicted.unwrap().0,
+                tick_of(&child_rec, id),
+                "{:?}",
+                child.script
+            );
+        }
+        *passes += check_passes(&reach, &child, &rec, &child_rec);
         let duplicate = child.branch.kind == 1 && {
             let ticks = seen
                 .entry((id, sign(&child.script, id)))
@@ -432,6 +522,7 @@ fn search(
                 Some(child.branch),
                 out,
                 duplicates,
+                passes,
             );
         }
     }
@@ -670,9 +761,10 @@ fn enumerate(topology: &Topology, bounds: (u64, i64), k: usize) -> BTreeSet<Orde
 // ---------------------------------------------------------------------------------------
 // The checks.
 
-fn check(topology: &Topology, bounds: (u64, i64), k: usize) -> (usize, usize, usize) {
+fn check(topology: &Topology, bounds: (u64, i64), k: usize) -> (usize, usize, usize, usize) {
     let mut reached = Vec::new();
     let mut duplicates = 0;
+    let mut passes = 0;
     let tree = Bounds {
         deviations: k,
         delay: bounds.0,
@@ -687,6 +779,7 @@ fn check(topology: &Topology, bounds: (u64, i64), k: usize) -> (usize, usize, us
         None,
         &mut reached,
         &mut duplicates,
+        &mut passes,
     );
     let expected = enumerate(topology, bounds, k);
     let mut by_order: BTreeMap<&Order, Vec<&Script>> = BTreeMap::new();
@@ -775,7 +868,165 @@ fn check(topology: &Topology, bounds: (u64, i64), k: usize) -> (usize, usize, us
             }
         }
     }
-    (reached.len(), duplicates, boundaries)
+    // Each run's orders, read step by step and resumed from the reader's state at each
+    // boundary, are those of every pair of its events in reach (§11.1).
+    let header = platform(topology, &Script::default()).trace_header();
+    let reach = Reach::new(tree.clone(), header.clock_domains.clone(), header.links);
+    let mut explored = 0;
+    for r in &reached {
+        let (whole, _) = record(topology, &r.script);
+        let mut reader = OrderReader::new(reach.clone());
+        reader.scheduled(whole.origins_in(whole.init.clone()));
+        let mut covered = BTreeSet::new();
+        let mut states = vec![(reader.save(), covered.clone())];
+        for step in &whole.steps {
+            let origins = whole.origins_in(step.scheduled.clone());
+            reader.read(step, origins, &mut covered).unwrap();
+            states.push((reader.save(), covered.clone()));
+        }
+        assert_eq!(
+            covered,
+            in_reach(&tree, &header.clock_domains, &whole),
+            "{:?}",
+            r.script
+        );
+        for (k, (state, prefix)) in states.into_iter().enumerate() {
+            let mut resumed = OrderReader::new(reach.clone());
+            resumed.load(&state).unwrap();
+            let mut rest = prefix;
+            for step in &whole.steps[k..] {
+                let origins = whole.origins_in(step.scheduled.clone());
+                resumed.read(step, origins, &mut rest).unwrap();
+            }
+            assert_eq!(rest, covered, "{:?} {k}", r.script);
+        }
+        // Nothing is pending at the end, and the reader keeps no origin.
+        let state = reader.save();
+        assert_eq!(Decoder::new(&state).len().unwrap(), 0, "{:?}", r.script);
+        explored += covered.len();
+    }
+    assert!(explored > 0);
+    (reached.len(), duplicates, boundaries, passes)
+}
+
+/// The events `child`'s deviation moves past, checked against its run: each comes on the
+/// other side of the moved event, and they are every event of the moved event's target,
+/// scheduled before the first dispatch the child changes, that does. The count found.
+fn check_passes(reach: &Reach, child: &Child, parent: &Recording, run: &Recording) -> usize {
+    let passes = reach.passes(child, parent).unwrap();
+    let ids =
+        |r: &Recording| -> Vec<EventId> { r.steps.iter().map(|s| s.event.id.unwrap()).collect() };
+    let (p, c) = (ids(parent), ids(run));
+    let pos = |v: &[EventId], id: EventId| v.iter().position(|&x| x == id);
+    let moved = match child.branch.kind {
+        0 => *child
+            .script
+            .picks
+            .iter()
+            .find(|e| e.0 == child.branch.id)
+            .unwrap()
+            .1
+            .last()
+            .unwrap(),
+        _ => child.branch.id,
+    };
+    let first = p.iter().zip(&c).position(|(a, b)| a != b);
+    let (Some(first), Some(at)) = (first, pos(&p, moved)) else {
+        assert_eq!(passes, [], "{:?}", child.script);
+        return 0;
+    };
+    let target = reach.target(moved);
+    let before = parent.steps[first].scheduled.start;
+    let flipped: BTreeSet<EventId> = parent
+        .steps
+        .iter()
+        .filter(|s| s.event.target.0 == target && s.event.key.sequence < before)
+        .map(|s| s.event.id.unwrap())
+        .filter(|&y| y != moved)
+        .filter(|&y| match (pos(&p, y), pos(&c, y), pos(&c, moved)) {
+            (Some(a), Some(x), Some(z)) => (a < at) != (x < z),
+            _ => false,
+        })
+        .collect();
+    let passed: BTreeSet<EventId> = passes.iter().map(|q| q.other).collect();
+    assert_eq!(passed, flipped, "{:?}", child.script);
+    for q in &passes {
+        assert_eq!((q.component, q.moved), (target, moved));
+        let (x, z) = (pos(&c, q.other).unwrap(), pos(&c, moved).unwrap());
+        assert_eq!(z < x, q.moved_first, "{:?}", child.script);
+    }
+    // The candidates are the orders of the sources of each pair as the child runs them.
+    let orders: BTreeSet<Pair> = passes
+        .iter()
+        .map(|q| {
+            let (x, z) = (pos(&c, q.other).unwrap(), pos(&c, moved).unwrap());
+            let (first, second) = if z < x {
+                (moved, q.other)
+            } else {
+                (q.other, moved)
+            };
+            Pair {
+                component: target,
+                first: Source::of(first),
+                second: Source::of(second),
+            }
+        })
+        .collect();
+    let candidates = reach.candidates(child, parent).unwrap();
+    assert_eq!(candidates, orders.into_iter().collect::<Vec<_>>());
+    passes.len()
+}
+
+/// The orders of every pair of `rec`'s events at one component in reach of a deviation
+/// within `bounds`, by the definition of §11.1.
+fn in_reach(
+    bounds: &Bounds,
+    domains: &[systemscope_contracts::time::ClockDomain],
+    rec: &Recording,
+) -> BTreeSet<Pair> {
+    let e = i64::try_from(bounds.shift).unwrap();
+    let delayed = |key: EventKey, id: EventId| match id {
+        EventId::Msg { link, .. } if bounds.delay > 0 && bounds.scope.contains(link) => {
+            rec.origin(key.sequence).map(|o| EventKey {
+                tick: o.delayed(bounds.delay, domains).unwrap(),
+                ..key
+            })
+        }
+        _ => None,
+    };
+    let shifted = |key: EventKey, id: EventId, s: i64| match id {
+        EventId::Wake { component, .. } if e > 0 && bounds.asynchronous.contains(&component) => {
+            rec.origin(key.sequence).map(|o| EventKey {
+                tick: o.shifted(s, key.phase, domains).unwrap(),
+                ..key
+            })
+        }
+        _ => None,
+    };
+    let mut out = BTreeSet::new();
+    for (j, y) in rec.steps.iter().enumerate() {
+        for x in &rec.steps[..j] {
+            if x.event.target != y.event.target {
+                continue;
+            }
+            let (xk, yk) = (x.event.key, y.event.key);
+            let (xi, yi) = (x.event.id.unwrap(), y.event.id.unwrap());
+            let lane = matches!((xi, yi), (EventId::Msg { .. }, EventId::Msg { .. }))
+                && Source::of(xi) == Source::of(yi);
+            let grouped = (xk.tick, xk.phase) == (yk.tick, yk.phase);
+            let by_delay = !lane && delayed(xk, xi).is_some_and(|r| r > yk);
+            let by_shift = shifted(xk, xi, e).is_some_and(|r| r > yk);
+            let by_earlier = shifted(yk, yi, -e).is_some_and(|r| r < xk);
+            if grouped || by_delay || by_shift || by_earlier {
+                out.insert(Pair {
+                    component: y.event.target.0,
+                    first: Source::of(xi),
+                    second: Source::of(yi),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Whether `child` is `parent` with one deviation more.
@@ -800,17 +1051,23 @@ fn is_parent(parent: &Script, child: &Script) -> bool {
 fn the_diamond_reaches_every_order_once() {
     // Scripts reached, duplicates, and forks from a tick boundary after init that a
     // branch point follows: a committed expectation for mutants (§17).
-    assert_eq!(check(&diamond(), (2, 0), 3), (34, 12, 0));
+    assert_eq!(check(&diamond(), (2, 0), 3), (34, 12, 0, 2));
 }
 
 #[test]
 fn the_conditional_wake_reaches_every_order_once() {
     // B, A, W and B, W, A, each with W's message delayed 0, 1, or 2 cycles; and A, B.
-    assert_eq!(check(&conditional(), (2, 0), 3), (7, 0, 0));
+    assert_eq!(check(&conditional(), (2, 0), 3), (7, 0, 0, 2));
+}
+
+#[test]
+fn sources_crossing_at_an_asynchronous_component_reach_every_order_once() {
+    assert_eq!(check(&crossing(), (2, 1), 2), (89, 0, 113, 48));
+    assert_eq!(check(&crossing(), (1, 2), 2), (125, 16, 175, 82));
 }
 
 #[test]
 fn a_periodic_wake_preempting_a_worker_reaches_every_order_once() {
     // Shifts of 3 cycles earlier go no earlier than 2 do: duplicates.
-    assert_eq!(check(&preemption(), (1, 3), 2), (169, 20, 500));
+    assert_eq!(check(&preemption(), (1, 3), 2), (169, 20, 500, 10));
 }
