@@ -408,3 +408,131 @@ fn judge_every_single_pick() {
         }
     }
 }
+
+/// The indices of `scripts` under which `race` does not agree, with each judgment.
+fn not_agreeing(race: Race, scripts: &[Script]) -> Vec<(usize, Judged)> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let plan = the_plan(&f);
+    let subject = Subject(Some(race));
+    let base = record(&f, subject, &Perturbation::default());
+    assert_eq!(base.failure, None, "{}", subject.name());
+    let threads =
+        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
+    let next = AtomicUsize::new(0);
+    let found = Mutex::new(Vec::new());
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(script) = scripts.get(i) else {
+                        break;
+                    };
+                    let judged = judge(
+                        &plan,
+                        &base,
+                        &record(&f, subject, &scripted(script.clone())),
+                    );
+                    if judged != Judged::Agree {
+                        found.lock().unwrap().push((i, judged));
+                    }
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|x| x.0);
+    found
+}
+
+/// `race`'s witness with its shift `index` by `s` cycles.
+fn witness_with(race: Race, index: usize, s: i64) -> Script {
+    let (mut script, _) = race.witness().expect("a witness");
+    script.shifts[index].1 = s;
+    script
+}
+
+/// Measured 2026-11-19: R6's shift of wake (8,3) breaks the race only for -5044..=-5015.
+/// R7's first shift only in 11 windows of 30 values, 495 apart, the nearest -387..=-358;
+/// its second in 9 windows of 45, the nearest -384..=-340. The windows bound `E` (O1).
+#[test]
+#[ignore = "a measurement, hours of one core"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "a measurement reads wall-clock time around each window, outside its runs"
+)]
+fn measure_the_narrow_races_windows() {
+    use std::time::Instant;
+
+    // Each window: one shift of the witness swept, its other shifts kept.
+    for (race, index, values) in [
+        (
+            Race::R6,
+            0,
+            (-6000..=6000).filter(|&s| s != 0).collect::<Vec<i64>>(),
+        ),
+        (Race::R7, 0, (-6000..=-1).collect()),
+        (Race::R7, 1, (-6000..=-1).collect()),
+    ] {
+        let started = Instant::now();
+        let scripts: Vec<Script> = values
+            .iter()
+            .map(|&s| witness_with(race, index, s))
+            .collect();
+        let found = not_agreeing(race, &scripts);
+        println!(
+            "{} shift {index}: {} of {} values not agreeing, in {:?}",
+            race.name(),
+            found.len(),
+            values.len(),
+            started.elapsed()
+        );
+        for (i, judged) in &found {
+            println!("  {}: {judged:?}", values[*i]);
+        }
+    }
+}
+
+/// Measured 2026-11-19: 1160 of 5041 pairs break the race, the first shift only within
+/// -387..=-358 and the second within -384..=-330; (-358, -358) does, so `E` = 358 reaches R7.
+#[test]
+#[ignore = "a measurement, minutes long"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "a measurement reads wall-clock time around the grid, outside its runs"
+)]
+fn measure_peterson_orders_nearest_windows_together() {
+    use std::time::Instant;
+
+    // Both of R7's shifts over the nearest windows each showed with the other kept.
+    let started = Instant::now();
+    let range = -400..=-330_i64;
+    let pairs: Vec<(i64, i64)> = range
+        .clone()
+        .flat_map(|a| range.clone().map(move |b| (a, b)))
+        .collect();
+    let scripts: Vec<Script> = pairs
+        .iter()
+        .map(|&(a, b)| {
+            let mut script = witness_with(Race::R7, 0, a);
+            script.shifts[1].1 = b;
+            script
+        })
+        .collect();
+    let found = not_agreeing(Race::R7, &scripts);
+    println!(
+        "{}: {} of {} pairs not agreeing, in {:?}",
+        Race::R7.name(),
+        found.len(),
+        pairs.len(),
+        started.elapsed()
+    );
+    for (i, judged) in &found {
+        println!("  {:?}: {judged:?}", pairs[*i]);
+    }
+}
