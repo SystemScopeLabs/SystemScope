@@ -697,4 +697,17 @@ fn a_snapshot_reads_back_as_component_states() {
     let mut long = bytes.clone();
     long.push(0);
     assert!(component_states(&long).is_err());
+
+    // The last component's entry dropped: the RNG states still number two.
+    let n = bytes.len();
+    assert_eq!(bytes[n - 28..n - 24], 2u32.to_le_bytes());
+    let mut short = bytes[..n - 12].to_vec();
+    short[n - 28] = 1;
+    assert_eq!(component_states(&short).unwrap(), [(0, 0, &[][..])]);
+    assert_eq!(
+        ping_echo(None).0.restore(&short),
+        Err(RuntimeError::Restore(RestoreError::InvalidState(
+            "not one entry per component"
+        )))
+    );
 }
