@@ -482,6 +482,7 @@ The M6.2 witness search for R6 found no script of delays and group orders that r
   - R6 diverges at `outcome[15]` when timer expiry 3 is shifted by −5,020 cycles, into `handoff`'s window. Shifts of −5,015 to −5,029 diverge, as do shifts of expiry 6 by −6,197 to −6,211.
   - R7 diverges at `outcome[19]` when expiry 0 is shifted by −5,308 cycles, preempting one `counter` instance after its `turn` store, and expiry 1 by −4,311 cycles, preempting the other inside its critical section. Every shift of expiry 1 from −4,309 to −4,329 diverges with it. Each shift alone agrees.
   - Every other timer wake of R6's run, each shifted alone by every value within ±500 cycles, agrees: 98 wakes of 1,000 shifts each (`measure_r6_under_every_other_timer_wake`).
+  - Why only those: the timer is periodic, an expiry every 8,000 cycles at a fixed phase, and each of R6's 8 windows is 30 cycles, 1,800 to 1,810 cycles after the expiry whose handler dispatched `handoff` (2,987 for the first). A shift of that expiry moves the window with it, so only the next expiry, pulled back 5,015 to 6,226 cycles, reaches one: one shift of R6 needs `E` of at least 5,015 (`measure_r6s_windows_against_the_expiries`).
   - The unpatched scenario agrees under both witnesses, and under every other timer shift tried.
 
 ### 23.5 Revision 5: Picks

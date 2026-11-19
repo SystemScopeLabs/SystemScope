@@ -583,3 +583,117 @@ fn measure_peterson_orders_nearest_windows_together() {
         println!("  {:?}: {judged:?}", pairs[*i]);
     }
 }
+
+/// Where R6's window opens in its run under the empty script: every retirement of
+/// `handoff`'s flag store, its data store, the timer's expiries, and the CPU's interrupts
+/// around them, in cycles. The shift an expiry needs to reach a window follows from them.
+/// Measured 2026-11-20: the timer is periodic, one expiry every 8,000 cycles at a fixed
+/// phase. Each of the 8 windows is 30 cycles, 1,800 to 1,810 cycles after the expiry whose
+/// handler dispatched `handoff` (2,987 for the first), so it moves with that expiry: only
+/// the next expiry, pulled back 5,015 to 6,226 cycles, reaches one. Checked for expiries 20
+/// and 35 (-6221..=-6192 each, as predicted) and against +1750..=+1880 of 5 and 34 (none).
+#[test]
+#[ignore = "a measurement, a minute long"]
+fn measure_r6s_windows_against_the_expiries() {
+    use systemscope_contracts::trace::{TraceAt, Value};
+    use systemscope_platform::timer::EXPIRE_KIND;
+    use systemscope_rv32i::cpu::{COMMIT_KIND, INTERRUPT_KIND};
+
+    // `sw s3, 8(s0)` (the flag) and `sw s1, 4(s0)` (the data).
+    const FLAG: u64 = 0x0134_2423;
+    const DATA: u64 = 0x0094_2223;
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let mut disk = f.disk.clone();
+    if let InputVariant::Media(p) = Race::R6.variant(&f.disk).unwrap() {
+        p.apply(&mut disk).unwrap();
+    }
+    let config = defective_config(&scripted(Script::default()), None);
+    let mut rt = m5ref::build(&f.firmware, &disk, &config).unwrap();
+    rt.start_trace().unwrap();
+    rt.init().unwrap();
+    let mut n = 0;
+    while n < EVENT_BUDGET && rt.step().unwrap().is_some() {
+        n += 1;
+    }
+    let trace = rt.take_trace().unwrap();
+    let tick = |at: TraceAt| match at {
+        TraceAt::Event(k) => k.tick.0,
+        TraceAt::Init => 0,
+    };
+    let field = |fields: &[(&str, Value)], name: &str| {
+        fields
+            .iter()
+            .find(|(f, _)| *f == name)
+            .map(|(_, v)| v.clone())
+    };
+    let mut marks: Vec<(u64, String)> = Vec::new();
+    let mut commits = Vec::new();
+    let mut expiries = 0;
+    for r in &trace.records {
+        match r.kind {
+            k if k == COMMIT_KIND => {
+                let t = tick(r.at);
+                commits.push(t);
+                if let Some(Value::U64(insn)) = field(&r.fields, "insn")
+                    && (insn == FLAG || insn == DATA)
+                {
+                    let pc = field(&r.fields, "pc");
+                    let what = if insn == FLAG {
+                        "flag store"
+                    } else {
+                        "data store"
+                    };
+                    marks.push((t, format!("{what} at {pc:?}")));
+                }
+            }
+            k if k == EXPIRE_KIND => {
+                marks.push((tick(r.at), format!("expiry {expiries} {:?}", r.fields)));
+                expiries += 1;
+            }
+            k if k == INTERRUPT_KIND => {
+                marks.push((tick(r.at), format!("interrupt {:?}", r.fields)))
+            }
+            _ => {}
+        }
+    }
+    let period = commits
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&d| d > 0)
+        .fold(0, |g, d| {
+            let (mut a, mut b) = (g, d);
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        });
+    println!(
+        "{n} events, {} commits, {expiries} expiries, {period} ticks per cycle",
+        commits.len()
+    );
+    let stores: Vec<usize> = (0..marks.len())
+        .filter(|&i| marks[i].1.contains("store"))
+        .collect();
+    let mut shown = std::collections::BTreeSet::new();
+    for i in stores {
+        // Each store with the expiries and interrupts around it.
+        let lo = (0..i)
+            .rev()
+            .filter(|&j| marks[j].1.starts_with("expiry"))
+            .nth(1)
+            .unwrap_or(0);
+        let hi = (i..marks.len())
+            .filter(|&j| marks[j].1.starts_with("expiry"))
+            .nth(1)
+            .unwrap_or(marks.len() - 1);
+        shown.extend(lo..=hi);
+    }
+    let mut last = None;
+    for i in shown {
+        if last.is_some_and(|l| l + 1 != i) {
+            println!("  ...");
+        }
+        last = Some(i);
+        println!("{:>12} {}", marks[i].0 / period, marks[i].1);
+    }
+}
