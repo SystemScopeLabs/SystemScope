@@ -86,7 +86,7 @@ pub const ENABLE: u32 = 1 << 0;
 pub const PERIODIC: u32 = 1 << 1;
 
 /// `STATUS` bit 0: the timer has expired and its line is high.
-pub const EXPIRED: u32 = 1 << 0;
+pub const EXPIRED: u32 = 1;
 
 /// The `mem` port.
 pub const MEM_PORT: PortId = PortId(0);

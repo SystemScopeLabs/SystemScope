@@ -25,9 +25,10 @@ exclude_re = [
     'replace > with (==|>=) in count$',
     # The kernel asks for an access only below the stage's step count, 1 + len here.
     'replace match guard step <= len as usize with true in ProcOp::access$',
-    # An ENTER after boot always finds a process running: the kernel shuts down when the
-    # last one ends, and a restore rejects being up and idle with none running.
-    'replace match guard self.procs.current\(\).is_some\(\) with true in Model::start$',
+    # An ENTER after boot always finds a process running or the kernel idle: the kernel
+    # shuts down when the last one ends, and a restore rejects being up and not idle with
+    # none running.
+    'replace match guard self.procs.current\(\).is_some\(\) \|\| self.is_idle\(\) with true in Model::start$',
     # The ELF parser reports a prefix too short only with `needed` above the prefix length
     # (elf/tests/user.rs pins it), so the guard against staging no more always holds.
     'replace match guard needed > len with true in Model::staged$',
@@ -43,4 +44,16 @@ exclude_re = [
     'replace && with \|\| in dispatched_event$',
     # A lane's message with the pick's ordinal is the pick itself, handled first.
     'replace < with <= in Runtime::ready_pick$',
+    # The occurrence index only tells repeated fields apart; a uniform shift changes nothing.
+    'replace - with (\+|/) in diff_state::keys$',
+    # A store that gives several bytes is listed once only to save work: the caller's add
+    # keeps the first link a record gets.
+    'replace match guard !found.contains\(&j\) with true in stores$',
+    # One step more is cut by the truncate that follows; the sides are not used after.
+    'replace < with <= in scan$',
+    # Nothing is pending at tick 0, which inspect checks first, so the run takes no event.
+    'replace match guard r.events == 0 with true in Session::inspect$',
+    # A checkpoint at the patch's event was taken after the patch, and patch_if_due fires
+    # only on reaching that event, which a resumed run never does again.
+    'replace > with >= in <impl Backend for RuntimeBackend>::restore$',
 ]

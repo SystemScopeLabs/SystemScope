@@ -1288,3 +1288,18 @@ fn inspect_names_the_syscall_stages() {
     names.dedup();
     assert_eq!(names, ["read_frame", "walk", "output", "return"]);
 }
+
+#[test]
+fn a_user_store_needs_a_writable_dirty_leaf() {
+    use systemscope_os::pte::{A, D, R, U, V, W};
+    use systemscope_os::syscall::{WalkStep, walk_step_for};
+    let leaf = V | R | W | U | A | D | 5 << 10;
+    assert_eq!(walk_step_for(leaf, 0, 0, true), WalkStep::Page(5));
+    for bit in [W, D] {
+        assert_eq!(
+            walk_step_for(leaf & !bit, 0, 0, true),
+            WalkStep::Fault,
+            "{bit:#x}"
+        );
+    }
+}

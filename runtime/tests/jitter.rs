@@ -417,6 +417,11 @@ fn a_list_round_trips_and_refuses_disorder() {
         };
         assert_eq!(invalid(j), "a listed message is not on a jittered link");
     }
+    let back = Jitter {
+        only: Some(vec![(0, 1, 0)].into()),
+        ..jitter(1, 4)
+    };
+    assert!(platform(cycles(1), Some(back)).is_ok());
 }
 
 #[test]

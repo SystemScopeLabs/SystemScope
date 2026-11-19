@@ -192,10 +192,12 @@ fn violation(v: crate::process::Violation) -> SimError {
 /// The whitelist (§6.3): the configuration's grants, and in an M5 kernel the interrupt
 /// controller, the timer, and the shared page; never `kgate`.
 fn permits(config: &KernelConfig, model: Option<&Model>, addr: u64, len: u64) -> bool {
-    config.permits(addr, len)
-        || model.and_then(Model::m5_config).is_some_and(|m5| {
-            !config.gate.overlaps(addr, len) && m5.grants().iter().any(|g| g.contains(addr, len))
-        })
+    let granted = |g: &crate::Window| g.contains(addr, len);
+    !config.gate.overlaps(addr, len)
+        && (config.grants().iter().any(granted)
+            || model
+                .and_then(Model::m5_config)
+                .is_some_and(|m5| m5.grants().iter().any(granted)))
 }
 
 impl ModeledKernel {

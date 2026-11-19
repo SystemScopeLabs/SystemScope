@@ -540,14 +540,15 @@ impl M5Stage {
                 let (addr, value) = [
                     (m5.irqc.base + IRQC_ENABLE, m5.sources()),
                     (config.blk.base + IRQ_ENABLE, 1),
-                    (m5.timer.base + TIMER_COMPARE, m5.slice),
+                    // COMPARE is at offset 0.
+                    (m5.timer.base, m5.slice),
                     (m5.timer.base + TIMER_CONTROL, TIMER_ENABLE | TIMER_PERIODIC),
                 ]
                 .get(step - SHARED_ZERO_STEPS)
                 .copied()?;
                 Some(write32(addr, value))
             }
-            M5Stage::Pending { .. } => once(read32(m5.irqc.base + IRQC_PENDING)),
+            M5Stage::Pending { .. } => once(read32(m5.irqc.base)), // PENDING is at offset 0,
             M5Stage::TimerStatus { .. } => once(read32(m5.timer.base + TIMER_STATUS)),
             M5Stage::TimerAck { .. } => once(write32(m5.timer.base + TIMER_STATUS, TIMER_EXPIRED)),
             M5Stage::BlkStatus { .. } => once(read32(config.blk.base + STATUS)),

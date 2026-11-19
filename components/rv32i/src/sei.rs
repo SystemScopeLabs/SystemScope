@@ -90,7 +90,6 @@ impl Sei {
                     self.enabled = set;
                 }
             }
-            SIP => {}
             _ => m3.write(m, csr, value)?,
         }
         Some(())

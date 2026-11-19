@@ -429,7 +429,7 @@ pub fn record_index(
     every: u64,
 ) -> Result<Index, EngineError> {
     let execution = execution_id(scenario, &side.input, &side.backend.describe());
-    let snapshots = every > 0 && side.backend.capabilities().contains(&Capability::Snapshot);
+    let snapshots = side.backend.capabilities().contains(&Capability::Snapshot);
     start(plan, scenario, &mut side)?;
     let spec = &plan.profile.primary;
     let mut index = Index {
@@ -460,6 +460,7 @@ pub fn record_index(
         prefix.absorb(&o);
         index.prefixes.push(prefix.digest());
         if snapshots
+            // Never for `every` 0: the count is at least 1 here.
             && prefix.count().is_multiple_of(every)
             && let Ok(c) = side.backend.checkpoint()
         {

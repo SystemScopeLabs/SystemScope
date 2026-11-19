@@ -6,7 +6,7 @@
 //! A process needs one root (level-1) table, one level-0 table for every 4 MiB slot its
 //! pages touch, and one frame per page: every segment page and every stack page. The
 //! kernel reserves them all at once, lowest free first, before it writes anything
-//! ([`frames_needed`]), so pool exhaustion is found before the process has any state and
+//! ([`frames_needed_with`]), so pool exhaustion is found before the process has any state and
 //! the creation fails with nothing to undo (§6.4). The reserved frames, ascending, are
 //! assigned in the order a lazy builder would allocate them: the root; then, for each
 //! page in order (segment pages, then stack pages), its level-0 table on first use and
@@ -86,12 +86,7 @@ fn pages(image: &UserImage, layout: &UserLayout) -> Vec<Page> {
 }
 
 /// The number of frames a process for `image` needs: the root, a level-0 table per
-/// touched slot, and one per segment and stack page.
-pub fn frames_needed(image: &UserImage, layout: &UserLayout) -> usize {
-    frames_needed_with(image, layout, None)
-}
-
-/// [`frames_needed`] for an address space that also maps the shared page at `shared_va`:
+/// touched slot, and one per segment and stack page; with the shared page at `shared_va`,
 /// one more table when no page uses its slot.
 pub fn frames_needed_with(image: &UserImage, layout: &UserLayout, shared_va: Option<u32>) -> usize {
     let pages = pages(image, layout);
@@ -182,7 +177,7 @@ pub struct Space {
 
 impl Space {
     /// The address space of `boot` built in `frames`, which are exactly
-    /// [`frames_needed`] frames in ascending order.
+    /// [`frames_needed_with`] frames in ascending order.
     pub fn build(
         config: &KernelConfig,
         layout: &UserLayout,

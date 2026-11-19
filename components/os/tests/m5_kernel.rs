@@ -17,7 +17,9 @@ use systemscope_os::interrupts::{fill_chunk, is_fill_start};
 use systemscope_os::kernel::SHUTDOWN_KIND;
 use systemscope_os::process::ProcState;
 use systemscope_os::procop::{SWITCH_KIND, SYSCALL_EXIT_KIND};
-use systemscope_os::{KernelConfig, M5Config, ModeledKernel, PlanError, UserLayout, Window};
+use systemscope_os::{
+    Defect, KernelConfig, M5Config, ModeledKernel, PlanError, UserLayout, Window,
+};
 
 const TEXT: u32 = 0x0001_0000;
 const DATA: u32 = 0x0001_1000;
@@ -329,6 +331,24 @@ fn two_sources_in_one_trap_wake_then_preempt() {
 }
 
 #[test]
+fn blk_read_fills_a_buffer_inside_the_shared_page() {
+    let mut h = booted(1);
+    let buf = SHARED_VA + 0x200;
+    assert_eq!(h.blk_read(4, buf, TEXT), Stop::Released);
+    assert!(idle(&h));
+    // A restore checks the request's pages against the caller's mapping.
+    let files = vec![prog()];
+    let mut fresh =
+        ModeledKernel::with_processes_m5(procs::config(), procs::plan_of(&files), m5_config())
+            .unwrap();
+    assert!(restore_into(&mut fresh, &snapshot_of(&h.k)).is_ok());
+    h.dev.finish(0, &mut h.mem);
+    assert_eq!(h.interrupt_idle(), Stop::Released);
+    assert_eq!(h.frame(A0), 0);
+    assert_eq!(user_bytes(&h, 1, buf, 512), h.dev.block(4));
+}
+
+#[test]
 fn a_controller_error_wakes_the_caller_with_eio_and_copies_nothing() {
     let mut h = booted(2);
     assert_eq!(h.blk_read(5, BUF, TEXT), Stop::Released);
@@ -433,6 +453,26 @@ fn the_kernel_idles_until_a_wake_and_ignores_other_interrupts() {
         (0, TEXT + 8, 0)
     );
     assert_eq!(user_bytes(&h, 1, BUF, 512), h.dev.block(7));
+}
+
+/// R5 planted: an idle trap with the timer expired goes back to idle though it woke the
+/// caller, which stays queued.
+#[test]
+fn the_planted_defect_drops_the_wake_of_an_idle_tick() {
+    let files = vec![prog()];
+    let m5 = M5Config {
+        defect: Some(Defect::IdleTickDropsWake),
+        ..m5_config()
+    };
+    let mut h = M5Harness::with(&files, procs::plan_of(&files), m5);
+    h.boot();
+    assert_eq!(h.blk_read(7, BUF, TEXT + 4), Stop::Released);
+    h.dev.finish(0, &mut h.mem);
+    h.dev.expired = true;
+    assert_eq!(h.interrupt_idle(), Stop::Released);
+    assert_eq!(pids(&h, "os.process.wake"), [1]);
+    assert!(idle(&h));
+    assert_eq!((h.running(), h.queue()), (None, vec![1]));
 }
 
 #[test]
@@ -678,6 +718,106 @@ fn a_corrupted_m5_section_is_rejected() {
     assert!(
         restore_into(&mut fresh(), &bad).is_err(),
         "a request for a PID that is not blocked"
+    );
+    // The request's two pages swapped.
+    let mut bad = bytes.clone();
+    bad[flag + 21..flag + 29].rotate_left(4);
+    assert_ne!(bad, bytes);
+    assert!(refusal(fresh(), &bad).contains("a block request whose buffer is not its caller's"));
+}
+
+/// Why `bytes` does not restore into a copy of `k`.
+fn refusal(mut k: ModeledKernel, bytes: &[u8]) -> String {
+    let why = format!("{:?}", restore_into(&mut k, bytes));
+    assert!(why.starts_with("Err"), "{why}");
+    why
+}
+
+/// A kernel snapshot at rest with two processes, split where its sections start: the
+/// second PCB, the queue, the running PID, and the M5 section (the end without one).
+/// Found as the only split that parses to the last byte.
+fn sections(b: &[u8], m5: bool) -> [usize; 4] {
+    let u = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize);
+    let ppns = |i: usize| Some(i + 4 + 4 * u(i)?);
+    let pcb_end = |mut i: usize| {
+        i += 4;
+        i += 1 + [0, 0, 4, 12, 0][usize::from(*b.get(i)?).min(4)];
+        i += if *b.get(i)? == 1 { 1 + 33 * 4 } else { 1 };
+        i = ppns(i + 4)?;
+        let regions = u(i)?;
+        i += 4;
+        for _ in 0..regions {
+            i = ppns(i + 5)?;
+        }
+        Some(i)
+    };
+    let split = |p: usize| {
+        (b[p] == 1 && u(p + 1)? == 2 && u(p + 5)? == 1).then_some(())?;
+        let pcb2 = pcb_end(p + 5)?;
+        let queue = pcb_end(pcb2)?;
+        let current = ppns(queue)?;
+        let bitmap = current + if *b.get(current)? == 1 { 5 } else { 1 };
+        let tail = bitmap + 4 + u(bitmap)?;
+        let mut end = tail;
+        if m5 {
+            end += 5;
+            for _ in 0..u(tail + 1)? {
+                end = ppns(end + 12)?;
+            }
+        }
+        (end == b.len()).then_some([pcb2, queue, current, tail])
+    };
+    let found: Vec<_> = (0..b.len()).filter_map(split).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0]
+}
+
+#[test]
+fn a_restore_rejects_idling_with_a_process_running_or_queued() {
+    let files = vec![prog(); 2];
+    let fresh = || {
+        ModeledKernel::with_processes_m5(procs::config(), procs::plan_of(&files), m5_config())
+            .unwrap()
+    };
+    let ready = snapshot_of(&booted(2).k);
+    let mut h = booted(2);
+    assert_eq!(h.blk_read(1, BUF, TEXT), Stop::Released);
+    assert_eq!((h.running(), h.queue()), (Some(2), vec![]));
+    let blocked = snapshot_of(&h.k);
+    let [pcb2, _, current, m5] = sections(&blocked, true);
+    assert_eq!(blocked[m5], 0);
+
+    // Idle with process 2 running.
+    let mut bad = blocked.clone();
+    bad[m5] = 1;
+    assert!(refusal(fresh(), &bad).contains("idle before boot or with a process running"));
+
+    // Idle with process 2 queued: its ready PCB and the queue from before the read.
+    let [ready_pcb2, _, ready_current, _] = sections(&ready, true);
+    let mut bad = blocked[..pcb2].to_vec();
+    bad.extend(&ready[ready_pcb2..ready_current]);
+    bad.push(0);
+    bad.extend(&blocked[current + 5..m5]);
+    bad.push(1);
+    bad.extend(&blocked[m5 + 1..]);
+    assert!(refusal(fresh(), &bad).contains("idle at rest with a process queued or no request"));
+}
+
+#[test]
+fn an_m3_snapshot_has_no_blocked_process() {
+    let files = vec![prog(); 2];
+    let mut m3 = Harness::new(procs::config(), &files, procs::plan_of(&files));
+    m3.boot();
+    let bytes = snapshot_of(&m3.k);
+    let [pcb2, ..] = sections(&bytes, false);
+    assert_eq!(bytes[pcb2 + 4], 0, "process 2 is ready");
+    let mut bad = bytes.clone();
+    bad[pcb2 + 4] = 4;
+    let fresh = ModeledKernel::with_processes(procs::config(), procs::plan_of(&files)).unwrap();
+    let why = refusal(fresh, &bad);
+    assert!(
+        why.contains("modeled kernel process state") && why.contains("tag: 4"),
+        "{why}"
     );
 }
 

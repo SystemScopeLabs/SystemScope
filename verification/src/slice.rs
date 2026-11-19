@@ -437,7 +437,7 @@ fn gate(before: &[TraceRecord], r: &TraceRecord, kernels: &[u64]) -> Vec<usize> 
         };
         // Past a release, the kernel's work is not that `ENTER`'s, unless `r` is the
         // release itself.
-        if before[enter + 1..].iter().any(released) {
+        if before[enter..].iter().any(released) {
             continue;
         }
         if r.kind == "os.gate.release" && int(r, "txn") != held {
@@ -475,7 +475,7 @@ fn dma(before: &[TraceRecord], r: &TraceRecord, devices: &[u64], media: &[u64]) 
         && let Some(done) = before.iter().rposition(|q| q.kind == "platform.blk.done")
     {
         out.push(done);
-        out.extend((done + 1..before.len()).filter(|&j| is_irq(&before[j])));
+        out.extend((done..before.len()).filter(|&j| is_irq(&before[j])));
     }
     for &c in devices {
         let mine = component(r) == Some(c);
