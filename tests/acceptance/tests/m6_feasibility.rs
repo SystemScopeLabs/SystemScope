@@ -497,6 +497,53 @@ fn measure_the_narrow_races_windows() {
     }
 }
 
+/// Whether a shift within ±500 cycles of any other timer wake reaches R6: every wake of
+/// its run but the witness's (8,3), each shifted alone, wake by wake. Bounds `E` (O1).
+/// Measured 2026-11-20: none of the 98 wakes reaches R6 by any of its 1000 shifts, in 7h11m.
+#[test]
+#[ignore = "a measurement, hours of every core"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "a measurement reads wall-clock time around each wake, outside its runs"
+)]
+fn measure_r6_under_every_other_timer_wake() {
+    use std::time::Instant;
+
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let (_, _, points) = recorded(&f, Subject(Some(Race::R6)));
+    let wakes: Vec<(u32, u64)> = points
+        .iter()
+        .filter_map(|p| match p.choice {
+            Choice::Shift(id) => Some(id),
+            _ => None,
+        })
+        .filter(|&id| id != (m5ref::TIMER.0, 3))
+        .collect();
+    println!("{} timer wakes", wakes.len());
+    let values: Vec<i64> = (-500..=500).filter(|&s| s != 0).collect();
+    for wake in wakes {
+        let started = Instant::now();
+        let scripts: Vec<Script> = values
+            .iter()
+            .map(|&s| Script {
+                shifts: vec![(wake, s)],
+                ..Script::default()
+            })
+            .collect();
+        let found = not_agreeing(Race::R6, &scripts);
+        println!(
+            "wake {wake:?}: {} of {} values not agreeing, in {:?}",
+            found.len(),
+            values.len(),
+            started.elapsed()
+        );
+        for (i, judged) in &found {
+            println!("  {}: {judged:?}", values[*i]);
+        }
+    }
+}
+
 /// Measured 2026-11-19: 1160 of 5041 pairs break the race, the first shift only within
 /// -387..=-358 and the second within -384..=-330; (-358, -358) does, so `E` = 358 reaches R7.
 #[test]

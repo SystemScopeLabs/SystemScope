@@ -481,6 +481,7 @@ The M6.2 witness search for R6 found no script of delays and group orders that r
 - **Witnesses.** At the default slice, both races have shift-only witnesses, pinned with `Race::witness` and checked by `m6_witnesses`. They show the races are reachable, and they do not fix `E`. R8's witness is one pick, the kernel's 6,336th request ahead of the DMA's 289th, and diverges at `outcome` ordinal 0. Of the 384 such picks in the reference run, 74 diverge alone, and the others agree.
   - R6 diverges at `outcome[15]` when timer expiry 3 is shifted by −5,020 cycles, into `handoff`'s window. Shifts of −5,015 to −5,029 diverge, as do shifts of expiry 6 by −6,197 to −6,211.
   - R7 diverges at `outcome[19]` when expiry 0 is shifted by −5,308 cycles, preempting one `counter` instance after its `turn` store, and expiry 1 by −4,311 cycles, preempting the other inside its critical section. Every shift of expiry 1 from −4,309 to −4,329 diverges with it. Each shift alone agrees.
+  - Every other timer wake of R6's run, each shifted alone by every value within ±500 cycles, agrees: 98 wakes of 1,000 shifts each (`measure_r6_under_every_other_timer_wake`).
   - The unpatched scenario agrees under both witnesses, and under every other timer shift tried.
 
 ### 23.5 Revision 5: Picks
