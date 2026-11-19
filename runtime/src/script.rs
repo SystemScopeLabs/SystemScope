@@ -645,6 +645,9 @@ mod tests {
         assert_eq!(state.pick(wake(0, 0)), Some(msg(3, 0, 0)));
         // The count belongs to its default event.
         assert_eq!(state.pick(msg(0, 1, 9)), Some(wake(2, 5)));
+        let mut other = state.clone();
+        other.dispatched(msg(0, 1, 9), true);
+        assert_eq!(other.ahead, Some((msg(0, 1, 9), 1)));
         state.dispatched(wake(0, 0), true);
         assert_eq!(state.pick(wake(0, 0)), None);
         state.dispatched(wake(0, 0), false);
@@ -733,6 +736,12 @@ mod tests {
         };
         assert!(!state.admits_fork(&ahead_of_5, none));
         assert!(state.admits_fork(&ahead_of_5, |id| id == wake(2, 5)));
+        // An extended pick list is a new pick too: its default must still be pending.
+        let parent_5 = ScriptState::with_counts(ahead_of_5.clone(), state.counts());
+        let mut extended = ahead_of_5.clone();
+        extended.picks[0].1.push(wake(2, 8));
+        assert!(!parent_5.admits_fork(&extended, none));
+        assert!(parent_5.admits_fork(&extended, |id| id == wake(2, 5)));
         let forked = ScriptState::with_counts(later.clone(), state.counts());
         // A fork keeps the parent's entries, and extends a pick list only at its end.
         assert!(!forked.admits_fork(&Script::default(), none));

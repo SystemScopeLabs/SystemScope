@@ -642,7 +642,26 @@ mod tests {
         let mut behind = base.clone();
         behind.queue.push(ev(key(5, Phase::Transfer, 5)));
         assert!(matches!(
-            restore(behind),
+            restore(behind.clone()),
+            Err(SchedulerRestoreError::EventBeforeCursor(_))
+        ));
+        // Scripted, a pick may leave smaller sequences of the cursor's (tick, phase)
+        // pending, but nothing of an earlier (tick, phase), nor the cursor itself.
+        let scripted = |s: SchedulerSnapshot<u32>| {
+            Scheduler::restore_scripted(SchedulerConfig::default(), s).map(|_| ())
+        };
+        let mut smaller = base.clone();
+        smaller.queue.push(ev(key(5, Phase::Complete, 2)));
+        assert_eq!(scripted(smaller.clone()), Ok(()));
+        assert!(restore(smaller).is_err());
+        assert!(matches!(
+            scripted(behind),
+            Err(SchedulerRestoreError::EventBeforeCursor(_))
+        ));
+        let mut cursor_itself = base.clone();
+        cursor_itself.queue.push(ev(key(5, Phase::Complete, 3)));
+        assert!(matches!(
+            scripted(cursor_itself),
             Err(SchedulerRestoreError::EventBeforeCursor(_))
         ));
 

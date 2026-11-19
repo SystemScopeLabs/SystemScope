@@ -41,4 +41,6 @@ exclude_re = [
     'replace \|\| with && in dispatched_event$',
     'replace match guard \*n == name with true in dispatched_event$',
     'replace && with \|\| in dispatched_event$',
+    # A lane's message with the pick's ordinal is the pick itself, handled first.
+    'replace < with <= in Runtime::ready_pick$',
 ]

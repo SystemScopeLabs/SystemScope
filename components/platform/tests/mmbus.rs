@@ -601,6 +601,15 @@ fn a_planted_defect_inverts_a_write_queued_behind_a_later_master() {
     // The correct bus does not depend on the order.
     assert_eq!(written(bus_of(3), true), [0x0f, 7]);
     assert_eq!(written(bus_of(3), false), [0x0f, 7]);
+    // The writer's own queued request is not a later master's.
+    let mut bus = defective();
+    enqueue(&mut bus, DMA, read(1, UART_BASE, 1));
+    enqueue(&mut bus, DMA, write(2, RAM_BASE + 8, &[0x0f, 7]));
+    let ctx = arbitrate(&mut bus);
+    let MemMsg::WriteReq { data, .. } = &ctx.sent[0].msg else {
+        panic!("{:?}", ctx.sent[0]);
+    };
+    assert_eq!(data, &[0x0f, 7]);
     // Only a planted bus's snapshot carries the marker, and neither restores into the
     // other.
     let (plain, planted) = (snapshot_of(&bus_of(3)), snapshot_of(&defective()));

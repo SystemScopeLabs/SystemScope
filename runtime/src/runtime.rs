@@ -484,17 +484,16 @@ impl Runtime {
     }
 
     /// The sequence of the event the script picks at the next dispatch, whose default
-    /// event is `default`, if it is ready (`docs/m6-design.md` §7.2): pending in the
-    /// default's `(tick, phase)`, with no earlier message of its lane pending.
+    /// event is `default`, if it is pending with no earlier message of its lane pending.
+    /// Ready also needs the default's `(tick, phase)` (`docs/m6-design.md` §7.2), which
+    /// [`Scheduler::pop_sequence`] checks: it pops the default otherwise.
     fn ready_pick(&self, default: EventId) -> Option<u64> {
         let picked = self.script.as_ref()?.pick(default)?;
-        let next = self.scheduler.peek()?.key;
         let mut found = None;
         for event in self.scheduler.pending() {
             let Some(id) = event.payload.id else { continue };
             if id == picked {
-                let key = event.key;
-                found = (key.tick == next.tick && key.phase == next.phase).then_some(key.sequence);
+                found = Some(event.key.sequence);
             } else if let (
                 EventId::Msg { link, dir, ordinal },
                 EventId::Msg {

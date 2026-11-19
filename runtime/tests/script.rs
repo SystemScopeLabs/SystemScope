@@ -1,6 +1,7 @@
 //! Scripted schedules (`docs/m6-design.md` §7): identities, delays, picks, vacuous
 //! entries, snapshots, and forks; and the choice points of a scripted run (§8).
 
+use systemscope_contracts::canonical::Encoder;
 use systemscope_contracts::component::{
     Component, Delivered, InitContext, PortId, PortSpec, Role, SimContext,
 };
@@ -17,7 +18,7 @@ use systemscope_runtime::choice::{BranchPoint, Choice, ChoiceError, Recording, c
 use systemscope_runtime::jitter::{Jitter, LinkSet};
 use systemscope_runtime::runtime::{Dispatched, Runtime, RuntimeError, SessionConfig};
 use systemscope_runtime::scheduler::SchedulerConfig;
-use systemscope_runtime::script::{EventId, Script};
+use systemscope_runtime::script::{EventId, Script, ScriptState};
 use systemscope_runtime::snapshot::{SCRIPTED_FORMAT_VERSION, SNAPSHOT_FORMAT_VERSION};
 use systemscope_runtime::ties::Ties;
 use systemscope_runtime::topology::{ElaborationError, TopologyBuilder};
@@ -855,4 +856,98 @@ fn a_shifted_run_restores_at_every_event_and_yields_its_shift_points() {
             .iter()
             .all(|p| p.branch.kind == 1 || matches!(p.choice, Choice::Pick { .. }))
     );
+}
+
+/// Two copies of the sender and sink: sender A (component 0) on link 0, sender B
+/// (component 2) on link 1.
+fn doubled(script: Option<Script>) -> Runtime {
+    let mut t = TopologyBuilder::new(SimulationClock::default());
+    t.add_clock(
+        Frequency::from_hz(1_000_000_000).unwrap(),
+        Tick::ZERO,
+        Rounding::Floor,
+    )
+    .unwrap();
+    for name in ["a", "b"] {
+        let s = t.add_component(format!("soc.{name}.sender"), Box::<Sender>::default());
+        let r = t.add_component(format!("soc.{name}.sink"), Box::new(Sink));
+        t.connect((s, "mem"), (r, "mem"), Some(TWO_CYCLES));
+    }
+    t.elaborate(SessionConfig {
+        script,
+        ..SessionConfig::default()
+    })
+    .unwrap()
+}
+
+fn ids(mut rt: Runtime) -> Vec<Option<EventId>> {
+    rt.init().unwrap();
+    std::iter::from_fn(|| rt.step().unwrap())
+        .map(|d| d.id)
+        .collect()
+}
+
+#[test]
+fn a_pick_waits_only_for_earlier_messages_of_its_lane() {
+    // B's read 0 is ready ahead of A's read 0 although B's read 1 waits behind it.
+    let b0 = EventId::Msg {
+        link: 1,
+        dir: 0,
+        ordinal: 0,
+    };
+    assert_eq!(ids(doubled(picked(msg(0), vec![b0])))[0], Some(b0));
+}
+
+#[test]
+fn a_fork_refuses_a_new_pick_whose_default_was_dispatched() {
+    let child = picked(msg(0), vec![wake(0)]);
+    let mut parent = platform(Some(Script::default()));
+    parent.init().unwrap();
+    platform(child.clone())
+        .fork(&parent.snapshot().unwrap())
+        .unwrap();
+    // The parent dispatches read 0 first; other events are still queued.
+    assert_eq!(parent.step().unwrap().unwrap().id, Some(msg(0)));
+    assert!(matches!(
+        platform(child).fork(&parent.snapshot().unwrap()),
+        Err(RuntimeError::Restore(RestoreError::InvalidState(_)))
+    ));
+}
+
+#[test]
+fn a_snapshot_with_counts_for_another_topology_is_refused() {
+    let script = Script::default();
+    let mut rt = platform(Some(script.clone()));
+    rt.init().unwrap();
+    let snapshot = rt.snapshot().unwrap();
+    let encoded = |counts| {
+        let mut e = Encoder::new();
+        ScriptState::with_counts(script.clone(), counts).encode_counts(&mut e);
+        e.into_bytes()
+    };
+    let counts = rt.script().unwrap().counts();
+    let own = encoded(counts.clone());
+    let at: Vec<usize> = (0..=snapshot.len() - own.len())
+        .filter(|&i| snapshot[i..].starts_with(&own))
+        .collect();
+    assert_eq!(at.len(), 1);
+    // One count too many of either kind, the other kind right.
+    let mut extra_wake = counts.clone();
+    extra_wake.wakes.push(0);
+    let mut extra_lane = counts.clone();
+    extra_lane.lanes.push(extra_lane.lanes[0]);
+    for wrong in [extra_wake, extra_lane] {
+        let bytes = [
+            &snapshot[..at[0]],
+            &encoded(wrong)[..],
+            &snapshot[at[0] + own.len()..],
+        ]
+        .concat();
+        assert_eq!(
+            platform(Some(script.clone())).restore(&bytes),
+            Err(RuntimeError::Restore(RestoreError::InvalidState(
+                "not one lane pair per link and one wake count per component"
+            )))
+        );
+    }
 }
