@@ -225,6 +225,8 @@ A search **exhausts** its bounds when every script within them has been run and 
 
 The numerical bounds are frozen after the witnesses (§10) and the measured costs (§9.7) are known. Full exhaustion of `m5-reference` is required only where it is measured to fit. Exhaustion is always required on the small synthetic topologies (§17).
 
+`E` is frozen at M6.3 to the slice, 8,000 cycles on `m5-reference`. A preemption window sits at a fixed phase after the expiry that dispatched its process, and the timer is periodic with the slice as its period (§23.4), so `E` of the slice reaches every instruction boundary of every slice, of any race, with one shift. The measured need is lower and specific to R6 and R7: R6's windows need 5,015 to 6,226 cycles of one shift, R7's pinned witness 5,308, and its nearest pair of windows 358. `E` below the slice would fix the bound to these races' windows. Its cost at depth one is 16,000 shift values of about 22 seconds of one core each (§9.7), about 98 core-hours, so `m5-reference`'s shifts are searched with a budget, not exhausted.
+
 ### 9.2 Enumeration (D6)
 
 The search explores scripts by deviation count, from 0 to `k`. From a parent run, it extends the parent's script by one deviation at a choice point whose branch point is after the parent's last one. So a script's parent is the script without its deviation of latest branch point, and each script is enumerated once.
@@ -406,7 +408,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 
 | # | Question | Decided at |
 |---|---|---|
-| O1 | The numerical bounds `k`, `D`, scope, `E`, the asynchronous set, `B`, budgets, checkpoint interval and memory, and the references (A overrides) of each campaign, from the witnesses and the feasibility gate | M6.3 **(open)** |
+| O1 | The numerical bounds `k`, `D`, scope, `E` (frozen to the slice, §9.1), the asynchronous set, `B`, budgets, checkpoint interval and memory, and the references (A overrides) of each campaign, from the witnesses and the feasibility gate | M6.3 **(open)** |
 | O2 | The scripted session's snapshot format version and byte layout | M6.1: version 5 (§7.4) |
 | O3 | Where the search lives: a library module beside the M4 engine, since M7 will display its results, or the acceptance crate with M5's campaigns | M6.3: split by dependency, the tree in the runtime, the driver in verification, and the campaigns in acceptance (§9.8) |
 | O4 | R8's device and transition | M6.2: the bus's request queueing (§10) |
