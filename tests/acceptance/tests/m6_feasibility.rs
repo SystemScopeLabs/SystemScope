@@ -697,3 +697,140 @@ fn measure_r6s_windows_against_the_expiries() {
         println!("{:>12} {}", marks[i].0 / period, marks[i].1);
     }
 }
+
+/// R6's witness wake (8,3) shifted alone by every value within ±`E`, each probed from
+/// init for its preemption point at the CPU (`docs/m6-design.md` §7.6): the points, the
+/// probes' cost, and the points of the window -5044..=-5015 that breaks the race, with
+/// every value sharing one. Answers O6 with the cost of a probe.
+/// Measured 2026-11-20: 16,000 values have 5,099 points (1 to 323 values each), none a
+/// runtime duplicate and none without a point; a probe steps 380,025 of the run's
+/// 1,332,749 events, 0.32 s of one core, all of them in 8m41s on 10 threads. The window
+/// is exactly 12 points (1138..=1149, 4 and 1 values in turn): no value outside it
+/// shares one, so the first of each point breaks the race as every value of it does.
+#[test]
+#[ignore = "a measurement, hours of every core"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "a measurement reads wall-clock time around the probes, outside its runs"
+)]
+fn measure_r6s_preemption_points() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    use systemscope_runtime::search::PreemptionPoint;
+
+    const E: i64 = 8000;
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let (_, run, points) = recorded(&f, Subject(Some(Race::R6)));
+    let wake = (m5ref::TIMER.0, 3);
+    let branch = points
+        .iter()
+        .find(|p| matches!(p.choice, Choice::Shift(id) if id == wake))
+        .expect("the witness wake is a choice point")
+        .branch;
+    let mut disk = f.disk.clone();
+    if let InputVariant::Media(p) = Race::R6.variant(&f.disk).unwrap() {
+        p.apply(&mut disk).unwrap();
+    }
+    let values: Vec<i64> = (1..=E).map(|m| -m).chain(1..=E).collect();
+    let threads =
+        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
+    let next = AtomicUsize::new(0);
+    // (point, duplicate, events stepped, time) per value.
+    let out = Mutex::new(vec![None; values.len()]);
+    let started = Instant::now();
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&s) = values.get(i) else {
+                        break;
+                    };
+                    let t = Instant::now();
+                    let script = Script {
+                        shifts: vec![(wake, s)],
+                        ..Script::default()
+                    };
+                    let config = defective_config(&scripted(script), Race::R6.defect());
+                    let mut rt = m5ref::build(&f.firmware, &disk, &config).unwrap();
+                    rt.init().unwrap();
+                    let mut rec = Recording::after_init(&rt);
+                    let mut reader = PreemptionPoint::new(branch, m5ref::CPU.0);
+                    let mut point = None;
+                    while (rec.steps.len() as u64) < EVENT_BUDGET {
+                        let j = rec.steps.len();
+                        if rec.step(&mut rt).unwrap().is_none() {
+                            break;
+                        }
+                        point = reader.read(rec.start + j as u64 + 1, &rec.steps[j]);
+                        if point.is_some() {
+                            break;
+                        }
+                    }
+                    let id = EventId::Wake {
+                        component: wake.0,
+                        ordinal: wake.1,
+                    };
+                    let duplicate = rt.script().is_some_and(|x| x.duplicates().contains(&id));
+                    out.lock().unwrap()[i] = Some((point, duplicate, rec.steps.len(), t.elapsed()));
+                }
+            });
+        }
+    });
+    let wall = started.elapsed();
+    let out: Vec<_> = out
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(Option::unwrap)
+        .collect();
+    let mut classes: BTreeMap<Option<u64>, Vec<i64>> = BTreeMap::new();
+    for (&s, o) in values.iter().zip(&out) {
+        if !o.1 {
+            classes.entry(o.0).or_default().push(s);
+        }
+    }
+    let duplicates = out.iter().filter(|o| o.1).count();
+    let events: usize = out.iter().map(|o| o.2).sum();
+    let time: Duration = out.iter().map(|o| o.3).sum();
+    println!(
+        "{} values, {duplicates} runtime duplicates, {} points ({} values without one)",
+        values.len(),
+        classes.len(),
+        classes.get(&None).map_or(0, Vec::len)
+    );
+    println!(
+        "probes: {:.0} events each on average, of a run of {run}; {:?} of one core each; {wall:?} on {threads} threads",
+        events as f64 / out.len() as f64,
+        time / out.len() as u32
+    );
+    let window: BTreeSet<i64> = (-5044..=-5015).collect();
+    let hit: BTreeSet<Option<u64>> = values
+        .iter()
+        .zip(&out)
+        .filter(|(s, o)| window.contains(s) && !o.1)
+        .map(|(_, o)| o.0)
+        .collect();
+    for point in hit {
+        let shared = &classes[&point];
+        let outside: Vec<i64> = shared
+            .iter()
+            .copied()
+            .filter(|s| !window.contains(s))
+            .collect();
+        println!(
+            "window point {point:?}: {} values, representative {}, outside the window {outside:?}",
+            shared.len(),
+            shared[0]
+        );
+    }
+    let sizes: Vec<usize> = classes.values().map(Vec::len).collect();
+    println!(
+        "values per point: min {}, max {}",
+        sizes.iter().min().unwrap(),
+        sizes.iter().max().unwrap()
+    );
+}
