@@ -1098,14 +1098,15 @@ fn a_shifts_preemption_point_counts_the_observers_dispatches_before_its_effect()
         scope: Vec::new(),
         asynchronous: vec![0],
     };
+    // The worker steps in `REQUEST`; the timer's first message reaches it in `COMPLETE`.
     for (topology, observer, link) in [(preemption(), 1, 0), (relayed, 2, 2)] {
-        preemption_points(&topology, observer, link);
+        preemption_points(&topology, (observer, Phase::Request), link);
     }
 }
 
 /// `link` delivers the timer's messages to `observer`, the `n`-th of them the timer's
 /// `n`-th wake's: the timer sends one per wake, and a join forwards each in order.
-fn preemption_points(topology: &Topology, observer: u32, link: u32) {
+fn preemption_points(topology: &Topology, observer: (u32, Phase), link: u32) {
     let bounds = Bounds {
         deviations: 1,
         delay: 0,
@@ -1138,8 +1139,10 @@ fn preemption_points(topology: &Topology, observer: u32, link: u32) {
             .iter()
             .position(|s| s.event.id == Some(effect))
             .map(|first| {
+                let event = |i: usize| &rec.steps[i].event;
                 (0..first)
-                    .filter(|&i| rec.steps[i].event.target.0 == observer && at(i) > child.branch.at)
+                    .filter(|&i| event(i).target.0 == observer.0 && at(i) > child.branch.at)
+                    .filter(|&i| event(i).key.phase == observer.1)
                     .count() as u64
             });
         assert_eq!(read, by_hand, "{:?}", child.script);

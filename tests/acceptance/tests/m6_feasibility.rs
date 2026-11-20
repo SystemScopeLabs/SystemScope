@@ -699,14 +699,17 @@ fn measure_r6s_windows_against_the_expiries() {
 }
 
 /// R6's witness wake (8,3) shifted alone by every value within ±`E`, each probed from
-/// init for its preemption point at the CPU (`docs/m6-design.md` §7.6): the points, the
+/// init for its preemption point at the CPU in `COMMIT` (`docs/m6-design.md` §7.6): the
+/// points, the
 /// probes' cost, and the points of the window -5044..=-5015 that breaks the race, with
 /// every value sharing one. Answers O6 with the cost of a probe.
-/// Measured 2026-11-20: 16,000 values have 5,099 points (1 to 323 values each), none a
+/// Measured 2026-11-20: 16,000 values have 694 points (10 to 323 values each), none a
 /// runtime duplicate and none without a point; a probe steps 380,025 of the run's
-/// 1,332,749 events, 0.32 s of one core, all of them in 8m41s on 10 threads. The window
-/// is exactly 12 points (1138..=1149, 4 and 1 values in turn): no value outside it
-/// shares one, so the first of each point breaks the race as every value of it does.
+/// 1,332,749 events, 0.33 s of one core, all of them in 8m54s on 10 threads, past
+/// nextest's limit: run it with `cargo test`. The window is exactly one point, its 30
+/// values and no other, so its first, -5015, breaks the race as every value of it does.
+/// Counted at every CPU dispatch, as revision 6 first did, the same values had 5,099
+/// points and the window 12.
 #[test]
 #[ignore = "a measurement, hours of every core"]
 #[expect(
@@ -719,6 +722,7 @@ fn measure_r6s_preemption_points() {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+    use systemscope_contracts::event::Phase;
     use systemscope_runtime::search::PreemptionPoint;
 
     const E: i64 = 8000;
@@ -758,7 +762,7 @@ fn measure_r6s_preemption_points() {
                     let mut rt = m5ref::build(&f.firmware, &disk, &config).unwrap();
                     rt.init().unwrap();
                     let mut rec = Recording::after_init(&rt);
-                    let mut reader = PreemptionPoint::new(branch, m5ref::CPU.0);
+                    let mut reader = PreemptionPoint::new(branch, (m5ref::CPU.0, Phase::Commit));
                     let mut point = None;
                     while (rec.steps.len() as u64) < EVENT_BUDGET {
                         let j = rec.steps.len();
@@ -833,4 +837,101 @@ fn measure_r6s_preemption_points() {
         sizes.iter().min().unwrap(),
         sizes.iter().max().unwrap()
     );
+}
+
+/// How many classes R6's witness wake's preemption points fall into when only some
+/// instructions separate them: the CPU's retirements within ±`E` of the timer's expiry 3
+/// in R6's run under the empty script, cut at every retirement (revision 6), at every
+/// load or store, and at every load or store of an address some store writes in the run.
+/// Measured 2026-11-20: 839 retirements, 437 loads and stores, 402 of written addresses;
+/// the window holds 2 retirements, one of them its store. A point counted at every CPU
+/// dispatch splits each retirement about 6 ways; cutting only at accesses halves the rest.
+#[test]
+#[ignore = "a measurement, a minute long"]
+fn measure_r6s_preemption_classes() {
+    use std::collections::BTreeSet;
+    use systemscope_contracts::trace::{TraceAt, Value};
+    use systemscope_platform::timer::EXPIRE_KIND;
+    use systemscope_rv32i::cpu::COMMIT_KIND;
+
+    const E: u64 = 8000;
+    const TICKS: u64 = 10_000;
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let mut disk = f.disk.clone();
+    if let InputVariant::Media(p) = Race::R6.variant(&f.disk).unwrap() {
+        p.apply(&mut disk).unwrap();
+    }
+    let config = defective_config(&scripted(Script::default()), None);
+    let mut rt = m5ref::build(&f.firmware, &disk, &config).unwrap();
+    rt.start_trace().unwrap();
+    rt.init().unwrap();
+    let mut n = 0;
+    while n < EVENT_BUDGET && rt.step().unwrap().is_some() {
+        n += 1;
+    }
+    let trace = rt.take_trace().unwrap();
+    let tick = |at: TraceAt| match at {
+        TraceAt::Event(k) => k.tick.0,
+        TraceAt::Init => 0,
+    };
+    let field = |fields: &[(&str, Value)], name: &str| {
+        fields
+            .iter()
+            .find(|(f, _)| *f == name)
+            .and_then(|(_, v)| match v {
+                Value::U64(x) => Some(*x),
+                _ => None,
+            })
+    };
+    // (tick, insn, paddr) of every retirement.
+    let commits: Vec<(u64, u64, Option<u64>)> = trace
+        .records
+        .iter()
+        .filter(|r| r.kind == COMMIT_KIND)
+        .map(|r| {
+            let insn = field(&r.fields, "insn").unwrap();
+            (tick(r.at), insn, field(&r.fields, "paddr"))
+        })
+        .collect();
+    let written: BTreeSet<u64> = commits
+        .iter()
+        .filter(|c| c.1 & 0x7f == 0x23)
+        .filter_map(|c| c.2)
+        .collect();
+    let expiry = trace
+        .records
+        .iter()
+        .filter(|r| r.kind == EXPIRE_KIND)
+        .nth(3)
+        .map(|r| tick(r.at))
+        .unwrap();
+    let range = |lo: u64, hi: u64| {
+        commits
+            .iter()
+            .filter(move |c| c.0 >= lo && c.0 <= hi)
+            .collect::<Vec<_>>()
+    };
+    let classes = |cs: &[&(u64, u64, Option<u64>)]| {
+        let data = cs.iter().filter(|c| c.2.is_some()).count();
+        let shared = cs
+            .iter()
+            .filter(|c| c.2.is_some_and(|a| written.contains(&a)))
+            .count();
+        (cs.len(), data, shared)
+    };
+    let all = range(expiry - E * TICKS, expiry + E * TICKS);
+    println!(
+        "±E: (retirements, loads and stores, of written addresses) = {:?}",
+        classes(&all)
+    );
+    let window = range(expiry - 5044 * TICKS, expiry - 5015 * TICKS + 10 * TICKS);
+    println!("window: {:?}", classes(&window));
+    for c in &window {
+        println!(
+            "  {} {:#010x} {:?}",
+            c.0 / TICKS,
+            c.1,
+            c.2.map(|a| format!("{a:#x}"))
+        );
+    }
 }

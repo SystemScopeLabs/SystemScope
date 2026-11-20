@@ -11,6 +11,8 @@
 
 use std::collections::BTreeSet;
 
+use systemscope_contracts::event::Phase;
+
 use crate::choice::{BranchPoint, Choice, ChoiceError, Recording, Step, choice_points};
 use crate::jitter::LinkSet;
 use crate::script::Script;
@@ -28,9 +30,10 @@ pub struct Bounds {
     pub scope: LinkSet,
     /// The components whose wakes may be shifted.
     pub asynchronous: Vec<u32>,
-    /// The component a shift's preemption point is counted at (§7.6): one sibling per
-    /// point runs. `None` runs every shift value.
-    pub observer: Option<u32>,
+    /// The component a shift's preemption point is counted at, and the phase in which it
+    /// samples an asynchronous effect (§7.6): one sibling per point runs. `None` runs
+    /// every shift value.
+    pub observer: Option<(u32, Phase)>,
 }
 
 /// A node of the search tree other than its root, the empty script.
@@ -104,22 +107,24 @@ pub fn children(
 }
 
 /// A shift's preemption point (`docs/m6-design.md` §7.6), read from its run step by step:
-/// the observer's dispatches after the shift's branch point before the first dispatch at
-/// the observer of an event the shifted wake caused, through the events each dispatch
-/// scheduled.
+/// the observer's dispatches in its sampling phase after the shift's branch point before
+/// the first dispatch at the observer of an event the shifted wake caused, through the
+/// events each dispatch scheduled.
 #[derive(Clone, Debug)]
 pub struct PreemptionPoint {
     observer: u32,
+    phase: Phase,
     branch: BranchPoint,
     caused: BTreeSet<u64>,
     count: u64,
 }
 
 impl PreemptionPoint {
-    /// The point of the shift at `branch`, counted at component `observer`.
-    pub fn new(branch: BranchPoint, observer: u32) -> PreemptionPoint {
+    /// The point of the shift at `branch`, counted at `observer`'s component in its phase.
+    pub fn new(branch: BranchPoint, observer: (u32, Phase)) -> PreemptionPoint {
         PreemptionPoint {
-            observer,
+            observer: observer.0,
+            phase: observer.1,
             branch,
             caused: BTreeSet::new(),
             count: 0,
@@ -139,7 +144,7 @@ impl PreemptionPoint {
         if by_wake {
             return Some(self.count);
         }
-        self.count += 1;
+        self.count += u64::from(event.key.phase == self.phase);
         None
     }
 }

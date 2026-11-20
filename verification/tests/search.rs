@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use common::{config, counters, id, pair_backend, pair_scenario, profile, scenario};
 use std::collections::BTreeMap;
 use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
+use systemscope_contracts::event::Phase;
 use systemscope_contracts::trace::TraceRecord;
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
@@ -384,7 +385,7 @@ fn results_do_not_depend_on_threads_the_store_or_forks() {
 /// script's run from init. `None` for scripts not new shifts, and for duplicates.
 fn classes(
     search: &Search<(u32, u64)>,
-    observer: u32,
+    observer: (u32, Phase),
 ) -> Vec<Option<(String, BranchPoint, Option<u64>)>> {
     let class = |e: &systemscope_verify::search::Explored| {
         let b = e
@@ -411,13 +412,15 @@ fn classes(
 fn an_observer_runs_one_shift_per_preemption_point_and_folds_the_rest() {
     let unfolded = searched(&Counts, params(mixed(2, 2), 4, u64::MAX), NO_FORKS, 1);
     let bounds = Bounds {
-        observer: Some(0),
+        observer: Some((0, Phase::Commit)),
         ..mixed(2, 2)
     };
     let p = params(bounds, 4, u64::MAX);
     let base = searched(&Counts, p.clone(), NO_FORKS, 1);
     assert!(base.exhausted());
     assert!(base.folded > 0);
+    let bytes = base.to_bytes(&Counts);
+    assert_eq!(Search::from_bytes(&Counts, &bytes).unwrap(), base);
     // It runs a subset of the unfolded tree, with every script that has no shift.
     let all = set(&order(&unfolded));
     let ran = set(&order(&base));
@@ -429,11 +432,14 @@ fn an_observer_runs_one_shift_per_preemption_point_and_folds_the_rest() {
     assert!(set(&unshifted).is_subset(&ran));
     assert!(unshifted.iter().any(|s| !s.picks.is_empty()));
     // One run per class, and every class of the parents it ran.
-    let ran_classes: Vec<_> = classes(&base, 0).into_iter().flatten().collect();
+    let ran_classes: Vec<_> = classes(&base, (0, Phase::Commit))
+        .into_iter()
+        .flatten()
+        .collect();
     let distinct: BTreeSet<_> = ran_classes.iter().cloned().collect();
     assert_eq!(distinct.len(), ran_classes.len());
     let parents: BTreeSet<String> = ran.clone();
-    let reachable: BTreeSet<_> = classes(&unfolded, 0)
+    let reachable: BTreeSet<_> = classes(&unfolded, (0, Phase::Commit))
         .into_iter()
         .flatten()
         .filter(|c| parents.contains(&c.0))
@@ -492,7 +498,7 @@ fn an_observer_runs_one_shift_per_preemption_point_and_folds_the_rest() {
     };
     let all = searched_on(&target, params(mixed(1, 2), 4, u64::MAX));
     let bounds = Bounds {
-        observer: Some(0),
+        observer: Some((0, Phase::Commit)),
         ..mixed(1, 2)
     };
     let folded = searched_on(&target, params(bounds, 4, u64::MAX));
@@ -597,7 +603,7 @@ fn a_run_past_the_event_limit_is_truncated_and_extended_where_it_ran() {
 
 /// The state's canonical bytes after the whole `mixed(2, 2)` search under `Counts`, a
 /// committed expectation: the same on every host.
-const EXPECTED_STATE: &str = "911ef4fef7d748bc52725c5bc9ebefd88513a22f4b6ca8d63c81d49817a64711";
+const EXPECTED_STATE: &str = "ec09d643a6d56b51d1b3ad383612645fb97ee300df858187d79b8e11e3a0e5e5";
 
 #[test]
 fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {

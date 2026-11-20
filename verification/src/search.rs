@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
+use systemscope_contracts::event::Phase;
 use systemscope_contracts::trace::{TraceHeader, TraceRecord};
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
@@ -487,7 +488,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         &mut self,
         target: &Target<'_, G>,
         store: &Store,
-        observer: u32,
+        observer: (u32, Phase),
         new: usize,
         threads: usize,
     ) -> Result<(), EngineError> {
@@ -553,7 +554,8 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         }
         e.bool(b.observer.is_some());
         if let Some(o) = b.observer {
-            e.u32(o);
+            e.u32(o.0);
+            e.u8(o.1 as u8);
         }
         e.len(self.params.round);
         e.u64(self.params.runs);
@@ -621,7 +623,11 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         let scope = LinkSet(d.u128()?);
         let count = d.len()?;
         let asynchronous = (0..count).map(|_| d.u32()).collect::<Result<_, _>>()?;
-        let observer = if d.bool()? { Some(d.u32()?) } else { None };
+        let observer = if d.bool()? {
+            Some((d.u32()?, Phase::from_u8(d.u8()?)?))
+        } else {
+            None
+        };
         let params = Params {
             bounds: Bounds {
                 deviations,
@@ -717,7 +723,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
 }
 
 /// The format of a saved search state.
-const STATE_FORMAT: &str = "systemscope-search-2";
+const STATE_FORMAT: &str = "systemscope-search-3";
 
 /// Why a decoded search state is not one a search reaches.
 fn invalid(what: &'static str) -> DecodeError {
@@ -822,7 +828,7 @@ enum Probed {
 /// shifted wake caused, forked from `from` if given.
 fn probe<G: Guide>(
     target: &Target<'_, G>,
-    observer: u32,
+    observer: (u32, Phase),
     script: &Script,
     branch: BranchPoint,
     from: Option<&From>,
