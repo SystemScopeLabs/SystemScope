@@ -138,6 +138,12 @@ pub const PAIR_BASE: u64 = 100;
 /// each waking every cycle of a 1 GHz clock: their wakes tie at every tick, so each
 /// tick's first dispatch offers a pick that swaps their records.
 pub fn pair(script: Script) -> Runtime {
+    counters(2, script)
+}
+
+/// [`pair`] with `count` counters, the `i`-th tracing counts from `i` times
+/// [`PAIR_BASE`].
+pub fn counters(count: u64, script: Script) -> Runtime {
     let mut t = TopologyBuilder::new(SimulationClock::default());
     t.add_clock(
         Frequency::from_hz(1_000_000_000).unwrap(),
@@ -145,15 +151,15 @@ pub fn pair(script: Script) -> Runtime {
         Rounding::Floor,
     )
     .unwrap();
-    for (name, base) in [("a", 0), ("b", PAIR_BASE)] {
+    for i in 0..count {
         let counter = Counter {
             n: 0,
-            base,
+            base: i * PAIR_BASE,
             cycles: true,
             halts: true,
             bad_at: None,
         };
-        t.add_component(name, Box::new(counter));
+        t.add_component(format!("{}", char::from(b'a' + i as u8)), Box::new(counter));
     }
     let config = SessionConfig {
         script: Some(script),

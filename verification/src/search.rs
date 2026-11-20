@@ -17,7 +17,7 @@ use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::orders::{Order, OrderReader, Reach};
 use systemscope_runtime::script::{EventId, Origin, Script};
-use systemscope_runtime::search::{Bounds, Child, children};
+use systemscope_runtime::search::{Bounds, Child, PreemptionPoint, children};
 
 use crate::backend::Backend;
 use crate::case::{BackendRunConfig, InputVariant, Scenario};
@@ -259,6 +259,9 @@ pub struct Search<I> {
     pub rounds: u64,
     /// The scripts taken from the frontier.
     pub taken: u64,
+    /// The shifts dropped from the frontier as a later sibling's preemption point
+    /// (`docs/m6-design.md` §7.6): probed, never run to the stop.
+    pub folded: u64,
 }
 
 /// Checkpoints and observations kept for forks, by run.
@@ -364,6 +367,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             coverage: BTreeSet::new(),
             rounds: 0,
             taken: 0,
+            folded: 0,
         }
     }
 
@@ -409,15 +413,15 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             .collect();
         ranked.sort_by(|(sa, a), (sb, b)| {
             (
-                a.script.deviations(),
                 Reverse(sa),
+                a.script.deviations(),
                 a.branch,
                 a.parent,
                 a.sibling,
             )
                 .cmp(&(
-                    b.script.deviations(),
                     Reverse(sb),
+                    b.script.deviations(),
                     b.branch,
                     b.parent,
                     b.sibling,
@@ -436,6 +440,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             .collect();
         let outputs = run_all(target, &self.params.bounds, store_params, &jobs, threads)?;
         self.frontier = ranked.into_iter().skip(n).map(|(_, e)| e).collect();
+        let new = self.frontier.len();
         for output in outputs {
             let run = self.explored.len();
             self.explored.push(output.explored);
@@ -467,9 +472,54 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
                     .insert(run, Arc::new(output.observations));
             }
         }
+        if let Some(observer) = self.params.bounds.observer {
+            self.fold(target, store, observer, new, threads)?;
+        }
         self.rounds += 1;
         self.taken += n as u64;
         store.prune(&self.frontier, store_params.memory);
+        Ok(())
+    }
+
+    /// Drops each shift child from `new` on whose preemption point an earlier sibling
+    /// has (`docs/m6-design.md` §7.6), probing each from its parent's checkpoint.
+    fn fold<G: Guide<Item = I>>(
+        &mut self,
+        target: &Target<'_, G>,
+        store: &Store,
+        observer: u32,
+        new: usize,
+        threads: usize,
+    ) -> Result<(), EngineError> {
+        let shifts: Vec<usize> = (new..self.frontier.len())
+            .filter(|&i| {
+                self.frontier[i]
+                    .branch
+                    .is_some_and(|b| b.kind == 1 && matches!(b.id, EventId::Wake { .. }))
+            })
+            .collect();
+        let probed = in_parallel(shifts.len(), threads, |j| {
+            let e = &self.frontier[shifts[j]];
+            let branch = e.branch.expect("a child");
+            let from = e.parent.and_then(|run| store.from(run, branch.at));
+            probe(target, observer, &e.script, branch, from.as_ref())
+        });
+        let mut seen = BTreeSet::new();
+        let mut dropped = BTreeSet::new();
+        for (&i, probed) in shifts.iter().zip(probed) {
+            if let Probed::Point(point) = probed? {
+                let e = &self.frontier[i];
+                if !seen.insert((e.parent, e.branch, point)) {
+                    dropped.insert(i);
+                }
+            }
+        }
+        self.folded += dropped.len() as u64;
+        let mut i = 0;
+        self.frontier.retain(|_| {
+            i += 1;
+            !dropped.contains(&(i - 1))
+        });
         Ok(())
     }
 
@@ -489,7 +539,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
 
     /// Appends the canonical encoding of the state: the format, the parameters, the
     /// frontier in its order, the explored scripts, the coverage ascending, the rounds,
-    /// and the scripts taken. The store is not part of it.
+    /// the scripts taken, and the shifts folded. The store is not part of it.
     pub fn encode<G: Guide<Item = I>>(&self, guide: &G, e: &mut Encoder) {
         e.str(STATE_FORMAT);
         let b = &self.params.bounds;
@@ -500,6 +550,10 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         e.len(b.asynchronous.len());
         for &c in &b.asynchronous {
             e.u32(c);
+        }
+        e.bool(b.observer.is_some());
+        if let Some(o) = b.observer {
+            e.u32(o);
         }
         e.len(self.params.round);
         e.u64(self.params.runs);
@@ -541,6 +595,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         }
         e.u64(self.rounds);
         e.u64(self.taken);
+        e.u64(self.folded);
     }
 
     /// The canonical bytes of the state.
@@ -566,6 +621,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         let scope = LinkSet(d.u128()?);
         let count = d.len()?;
         let asynchronous = (0..count).map(|_| d.u32()).collect::<Result<_, _>>()?;
+        let observer = if d.bool()? { Some(d.u32()?) } else { None };
         let params = Params {
             bounds: Bounds {
                 deviations,
@@ -573,6 +629,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
                 shift,
                 scope,
                 asynchronous,
+                observer,
             },
             round: d.len()?,
             runs: d.u64()?,
@@ -632,6 +689,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         let coverage = decode_items(guide, d)?.into_iter().collect();
         let rounds = d.u64()?;
         let taken = d.u64()?;
+        let folded = d.u64()?;
         if usize::try_from(taken).ok() != Some(explored.len()) {
             return Err(invalid("the scripts taken"));
         }
@@ -642,6 +700,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             coverage,
             rounds,
             taken,
+            folded,
         })
     }
 
@@ -658,7 +717,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
 }
 
 /// The format of a saved search state.
-const STATE_FORMAT: &str = "systemscope-search-1";
+const STATE_FORMAT: &str = "systemscope-search-2";
 
 /// Why a decoded search state is not one a search reaches.
 fn invalid(what: &'static str) -> DecodeError {
@@ -707,9 +766,6 @@ fn decode_items<G: Guide>(guide: &G, d: &mut Decoder<'_>) -> Result<Vec<G::Item>
     Ok(items)
 }
 
-/// One job's output, or the driver's error.
-type Ran<I> = Result<Output<I>, EngineError>;
-
 /// Runs every job on up to `threads` threads, the outputs in job order.
 fn run_all<G: Guide>(
     target: &Target<'_, G>,
@@ -718,29 +774,94 @@ fn run_all<G: Guide>(
     jobs: &[(Entry<G::Item>, Option<From>)],
     threads: usize,
 ) -> Result<Vec<Output<G::Item>>, EngineError> {
+    in_parallel(jobs.len(), threads, |i| {
+        let (entry, from) = &jobs[i];
+        run_one(target, bounds, store, entry, from.as_ref())
+    })
+    .into_iter()
+    .collect()
+}
+
+/// `f` of `0..count` on up to `threads` threads, in index order.
+fn in_parallel<T: Send>(count: usize, threads: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
-    let outputs: Mutex<Vec<Option<Ran<G::Item>>>> =
-        Mutex::new((0..jobs.len()).map(|_| None).collect());
+    let out: Mutex<Vec<Option<T>>> = Mutex::new((0..count).map(|_| None).collect());
     std::thread::scope(|sc| {
-        for _ in 0..threads.clamp(1, jobs.len().max(1)) {
+        for _ in 0..threads.clamp(1, count.max(1)) {
             sc.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((entry, from)) = jobs.get(i) else {
+                    if i >= count {
                         break;
-                    };
-                    let output = run_one(target, bounds, store, entry, from.as_ref());
-                    outputs.lock().expect("no worker panics")[i] = Some(output);
+                    }
+                    let t = f(i);
+                    out.lock().expect("no worker panics")[i] = Some(t);
                 }
             });
         }
     });
-    outputs
-        .into_inner()
+    out.into_inner()
         .expect("no worker panics")
         .into_iter()
-        .map(|o| o.expect("every job ran"))
+        .map(|t| t.expect("every job ran"))
         .collect()
+}
+
+/// What a probe found.
+enum Probed {
+    /// The runtime classified the shift a duplicate, or the run did not start: left to
+    /// its run.
+    Left,
+    /// Its preemption point: `None` when its effect reaches no observer dispatch before
+    /// the stop or the event limit.
+    Point(Option<u64>),
+}
+
+/// The preemption point of `script`'s shift at `branch` (`docs/m6-design.md` §7.6):
+/// the observer's dispatches after `branch` before the first one of an event the
+/// shifted wake caused, forked from `from` if given.
+fn probe<G: Guide>(
+    target: &Target<'_, G>,
+    observer: u32,
+    script: &Script,
+    branch: BranchPoint,
+    from: Option<&From>,
+) -> Result<Probed, EngineError> {
+    let profile = &target.plan.profile;
+    let mut b = (target.adapter)(script);
+    let started = match from {
+        Some(f) => b.fork(
+            &target.scenario,
+            &target.input,
+            &target.config,
+            profile,
+            &f.checkpoint,
+        ),
+        None => b.start(&target.scenario, &target.input, &target.config, profile),
+    };
+    if started.is_err() {
+        return Ok(Probed::Left);
+    }
+    let mut rec = match from {
+        Some(f) => Choices::after_checkpoint(runtime(&b), f.checkpoint.event_index),
+        None => Choices::after_init(runtime(&b)),
+    };
+    let mut point = PreemptionPoint::new(branch, observer);
+    loop {
+        if runtime(&b)
+            .script()
+            .is_some_and(|s| s.duplicates().contains(&branch.id))
+        {
+            return Ok(Probed::Left);
+        }
+        if b.finished() != Some(false) || b.step_recorded(&mut rec).is_err() {
+            return Ok(Probed::Point(None));
+        }
+        let i = rec.steps.len() - 1;
+        if let Some(n) = point.read(rec.start + i as u64 + 1, &rec.steps[i]) {
+            return Ok(Probed::Point(Some(n)));
+        }
+    }
 }
 
 /// Runs one script: forked from `from` if given, else from its initial state.

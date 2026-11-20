@@ -27,7 +27,7 @@ use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::orders::{Order as Pair, OrderReader, Reach, Source};
 use systemscope_runtime::runtime::{Dispatched, Runtime, SessionConfig};
 use systemscope_runtime::script::{EventId, Script};
-use systemscope_runtime::search::{Bounds, Child, children};
+use systemscope_runtime::search::{Bounds, Child, PreemptionPoint, children};
 use systemscope_runtime::topology::TopologyBuilder;
 
 /// Ticks per cycle of the only clock (1 GHz on the default 1 ps tick, at phase 0).
@@ -771,6 +771,7 @@ fn check(topology: &Topology, bounds: (u64, i64), k: usize) -> (usize, usize, us
         shift: bounds.1.unsigned_abs(),
         scope: LinkSet::of(&topology.scope),
         asynchronous: topology.asynchronous.clone(),
+        observer: None,
     };
     search(
         topology,
@@ -1070,4 +1071,83 @@ fn sources_crossing_at_an_asynchronous_component_reach_every_order_once() {
 fn a_periodic_wake_preempting_a_worker_reaches_every_order_once() {
     // Shifts of 3 cycles earlier go no earlier than 2 do: duplicates.
     assert_eq!(check(&preemption(), (1, 3), 2), (169, 20, 500, 10));
+}
+
+/// §7.6's preemption points on the preemption topology, observed at the worker, and on
+/// it with the timer's messages relayed through a join: each shift of the root's timer
+/// wakes, run whole, is read by `PreemptionPoint`, and checked against the worker's
+/// dispatches counted by hand up to the shifted wake's message. Shifts reach more than
+/// one point, and some share one.
+#[test]
+fn a_shifts_preemption_point_counts_the_observers_dispatches_before_its_effect() {
+    let relayed = Topology {
+        components: vec![
+            Behavior::Timer { count: 0 },
+            Behavior::Join { count: 0 },
+            Behavior::Worker { steps: 0 },
+            Behavior::Sink,
+            // Never sends in these runs: its flag is set before its send.
+            Behavior::Flag { flag: false },
+        ],
+        links: vec![
+            (0, 0, 1, 0, Some(1)),
+            (4, 0, 1, 1, None),
+            (1, 2, 2, 0, Some(1)),
+            (2, 1, 3, 0, Some(1)),
+        ],
+        scope: Vec::new(),
+        asynchronous: vec![0],
+    };
+    for (topology, observer, link) in [(preemption(), 1, 0), (relayed, 2, 2)] {
+        preemption_points(&topology, observer, link);
+    }
+}
+
+/// `link` delivers the timer's messages to `observer`, the `n`-th of them the timer's
+/// `n`-th wake's: the timer sends one per wake, and a join forwards each in order.
+fn preemption_points(topology: &Topology, observer: u32, link: u32) {
+    let bounds = Bounds {
+        deviations: 1,
+        delay: 0,
+        shift: 4,
+        scope: LinkSet::default(),
+        asynchronous: topology.asynchronous.clone(),
+        observer: Some(observer),
+    };
+    let (root, _) = record(topology, &Script::default());
+    let mut points = BTreeMap::new();
+    for child in children(&Script::default(), None, &root, &bounds).unwrap() {
+        // Picks branch at wakes too, as kind 0.
+        let (1, EventId::Wake { ordinal, .. }) = (child.branch.kind, child.branch.id) else {
+            continue;
+        };
+        let (rec, flagged) = record(topology, &child.script);
+        if flagged.contains(&child.branch.id) {
+            continue;
+        }
+        let at = |i: usize| rec.start + i as u64 + 1;
+        let mut reader = PreemptionPoint::new(child.branch, observer);
+        let read = (0..rec.steps.len()).find_map(|i| reader.read(at(i), &rec.steps[i]));
+        let effect = EventId::Msg {
+            link,
+            dir: 0,
+            ordinal,
+        };
+        let by_hand = rec
+            .steps
+            .iter()
+            .position(|s| s.event.id == Some(effect))
+            .map(|first| {
+                (0..first)
+                    .filter(|&i| rec.steps[i].event.target.0 == observer && at(i) > child.branch.at)
+                    .count() as u64
+            });
+        assert_eq!(read, by_hand, "{:?}", child.script);
+        points
+            .entry((child.branch, read))
+            .or_insert_with(Vec::new)
+            .push(child.script);
+    }
+    assert!(points.len() > 1, "{points:?}");
+    assert!(points.values().any(|s| s.len() > 1), "{points:?}");
 }

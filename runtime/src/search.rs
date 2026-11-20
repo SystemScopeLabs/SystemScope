@@ -9,7 +9,9 @@
 //! costs a fork up to its branch point, not a run. Driving the tree, with the stop rule,
 //! the order, and the comparison, is the verification library's.
 
-use crate::choice::{BranchPoint, Choice, ChoiceError, Recording, choice_points};
+use std::collections::BTreeSet;
+
+use crate::choice::{BranchPoint, Choice, ChoiceError, Recording, Step, choice_points};
 use crate::jitter::LinkSet;
 use crate::script::Script;
 
@@ -26,6 +28,9 @@ pub struct Bounds {
     pub scope: LinkSet,
     /// The components whose wakes may be shifted.
     pub asynchronous: Vec<u32>,
+    /// The component a shift's preemption point is counted at (§7.6): one sibling per
+    /// point runs. `None` runs every shift value.
+    pub observer: Option<u32>,
 }
 
 /// A node of the search tree other than its root, the empty script.
@@ -96,4 +101,45 @@ pub fn children(
         }
     }
     Ok(out)
+}
+
+/// A shift's preemption point (`docs/m6-design.md` §7.6), read from its run step by step:
+/// the observer's dispatches after the shift's branch point before the first dispatch at
+/// the observer of an event the shifted wake caused, through the events each dispatch
+/// scheduled.
+#[derive(Clone, Debug)]
+pub struct PreemptionPoint {
+    observer: u32,
+    branch: BranchPoint,
+    caused: BTreeSet<u64>,
+    count: u64,
+}
+
+impl PreemptionPoint {
+    /// The point of the shift at `branch`, counted at component `observer`.
+    pub fn new(branch: BranchPoint, observer: u32) -> PreemptionPoint {
+        PreemptionPoint {
+            observer,
+            branch,
+            caused: BTreeSet::new(),
+            count: 0,
+        }
+    }
+
+    /// Reads `step`, dispatched at branch position `at`: the point once it is reached.
+    pub fn read(&mut self, at: u64, step: &Step) -> Option<u64> {
+        let event = &step.event;
+        let by_wake = self.caused.contains(&event.key.sequence);
+        if by_wake || event.id == Some(self.branch.id) {
+            self.caused.extend(step.scheduled.clone());
+        }
+        if event.target.0 != self.observer || at <= self.branch.at {
+            return None;
+        }
+        if by_wake {
+            return Some(self.count);
+        }
+        self.count += 1;
+        None
+    }
 }

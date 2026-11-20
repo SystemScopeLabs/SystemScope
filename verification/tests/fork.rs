@@ -56,6 +56,7 @@ fn picks(deviations: usize) -> Bounds {
         shift: 0,
         scope: LinkSet::default(),
         asynchronous: Vec::new(),
+        observer: None,
     }
 }
 

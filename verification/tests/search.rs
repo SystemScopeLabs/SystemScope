@@ -6,15 +6,17 @@ mod common;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-use common::{config, pair_backend, pair_scenario, profile};
+use common::{config, counters, id, pair_backend, pair_scenario, profile, scenario};
+use std::collections::BTreeMap;
 use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
 use systemscope_contracts::trace::TraceRecord;
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::orders::{Order, OrderReader, Reach, Source};
 use systemscope_runtime::script::{EventId, Origin, Script};
-use systemscope_runtime::search::{Bounds, Child, children};
+use systemscope_runtime::search::{Bounds, Child, PreemptionPoint, children};
 use systemscope_verify::backend::{Backend, Side, run};
+use systemscope_verify::case::Scenario;
 use systemscope_verify::case::{BackendRunConfig, InputVariant};
 use systemscope_verify::compare::{StreamResult, Verdict, compare_recordings};
 use systemscope_verify::profile::{Plan, plan};
@@ -62,6 +64,7 @@ fn picks(deviations: usize) -> Bounds {
         shift: 0,
         scope: LinkSet::default(),
         asynchronous: Vec::new(),
+        observer: None,
     }
 }
 
@@ -376,6 +379,148 @@ fn results_do_not_depend_on_threads_the_store_or_forks() {
     assert_eq!(set(&guided), set(&unguided));
 }
 
+/// The scripts of a search whose bounds have an observer, keyed by their shift's class:
+/// the parent's script, the branch point, and the preemption point read from the
+/// script's run from init. `None` for scripts not new shifts, and for duplicates.
+fn classes(
+    search: &Search<(u32, u64)>,
+    observer: u32,
+) -> Vec<Option<(String, BranchPoint, Option<u64>)>> {
+    let class = |e: &systemscope_verify::search::Explored| {
+        let b = e
+            .branch
+            .filter(|b| b.kind == 1 && matches!(b.id, EventId::Wake { .. }))?;
+        if e.class == Class::Duplicate {
+            return None;
+        }
+        let mut parent = e.script.clone();
+        let EventId::Wake { component, ordinal } = b.id else {
+            unreachable!("a wake")
+        };
+        parent.shifts.retain(|s| s.0 != (component, ordinal));
+        let (_, rec) = stepped(&e.script);
+        let mut point = PreemptionPoint::new(b, observer);
+        let read =
+            (0..rec.steps.len()).find_map(|i| point.read(rec.start + i as u64 + 1, &rec.steps[i]));
+        Some((format!("{parent:?}"), b, read))
+    };
+    search.explored.iter().map(class).collect()
+}
+
+#[test]
+fn an_observer_runs_one_shift_per_preemption_point_and_folds_the_rest() {
+    let unfolded = searched(&Counts, params(mixed(2, 2), 4, u64::MAX), NO_FORKS, 1);
+    let bounds = Bounds {
+        observer: Some(0),
+        ..mixed(2, 2)
+    };
+    let p = params(bounds, 4, u64::MAX);
+    let base = searched(&Counts, p.clone(), NO_FORKS, 1);
+    assert!(base.exhausted());
+    assert!(base.folded > 0);
+    // It runs a subset of the unfolded tree, with every script that has no shift.
+    let all = set(&order(&unfolded));
+    let ran = set(&order(&base));
+    assert!(ran.is_subset(&all));
+    let unshifted: Vec<Script> = order(&unfolded)
+        .into_iter()
+        .filter(|s| s.shifts.is_empty())
+        .collect();
+    assert!(set(&unshifted).is_subset(&ran));
+    assert!(unshifted.iter().any(|s| !s.picks.is_empty()));
+    // One run per class, and every class of the parents it ran.
+    let ran_classes: Vec<_> = classes(&base, 0).into_iter().flatten().collect();
+    let distinct: BTreeSet<_> = ran_classes.iter().cloned().collect();
+    assert_eq!(distinct.len(), ran_classes.len());
+    let parents: BTreeSet<String> = ran.clone();
+    let reachable: BTreeSet<_> = classes(&unfolded, 0)
+        .into_iter()
+        .flatten()
+        .filter(|c| parents.contains(&c.0))
+        .collect();
+    assert_eq!(distinct, reachable);
+    assert!(ran.len() + (base.folded as usize) <= all.len());
+    // Probes fork from the store as runs do: the same search on any store and threads.
+    let stores = [
+        StoreParams {
+            interval: 1000,
+            memory: usize::MAX,
+        },
+        StoreParams {
+            interval: 1000,
+            memory: 2 * 400,
+        },
+    ];
+    for store in stores {
+        for threads in [1, 3] {
+            assert_eq!(
+                searched(&Counts, p.clone(), store, threads),
+                base,
+                "{store:?} {threads}"
+            );
+        }
+    }
+    // Three counters tie at each tick, so a wake's choice point offers two picks with one
+    // preemption point: picks are never folded.
+    let trio = |script: &Script| {
+        let script = script.clone();
+        RuntimeBackend::new(
+            id(),
+            Box::new(move |_, _| Ok(counters(3, script.clone()))),
+            Box::new(|| Box::new(common::CounterProjection::default())),
+        )
+    };
+    let trio_scenario = Scenario {
+        platform: "trio".to_owned(),
+        topology_hash: counters(3, Script::default()).topology_hash(),
+        ..scenario()
+    };
+    let mut b = trio(&Script::default());
+    let side = Side {
+        backend: &mut b,
+        input: InputVariant::None,
+        config: config(),
+    };
+    let target = Target {
+        reference: run(&the_plan(), &trio_scenario, side),
+        scenario: trio_scenario,
+        input: InputVariant::None,
+        config: config(),
+        plan: the_plan(),
+        adapter: &trio,
+        guide: &Unguided,
+    };
+    let all = searched_on(&target, params(mixed(1, 2), 4, u64::MAX));
+    let bounds = Bounds {
+        observer: Some(0),
+        ..mixed(1, 2)
+    };
+    let folded = searched_on(&target, params(bounds, 4, u64::MAX));
+    assert!(folded.folded > 0);
+    let mut picks_at = BTreeMap::new();
+    for e in all.explored.iter().filter(|e| e.script.shifts.is_empty()) {
+        *picks_at.entry(e.branch).or_insert(0) += 1;
+    }
+    assert!(
+        picks_at
+            .iter()
+            .any(|(b, &n)| b.is_some_and(|b| b.kind == 0) && n > 1)
+    );
+    let picked: Vec<Script> = order(&all)
+        .into_iter()
+        .filter(|s| s.shifts.is_empty())
+        .collect();
+    assert!(set(&picked).is_subset(&set(&order(&folded))));
+}
+
+fn searched_on<G: Guide>(target: &Target<'_, G>, p: Params) -> Search<G::Item> {
+    let mut search = Search::new(p, Script::default());
+    search
+        .run(target, &mut Store::default(), NO_FORKS, 1)
+        .unwrap();
+    search
+}
+
 /// The event indices at the first boundary at or after each multiple of `interval`
 /// ticks, of `script`'s run from init.
 fn boundaries(script: &Script, interval: u64) -> BTreeSet<u64> {
@@ -452,7 +597,7 @@ fn a_run_past_the_event_limit_is_truncated_and_extended_where_it_ran() {
 
 /// The state's canonical bytes after the whole `mixed(2, 2)` search under `Counts`, a
 /// committed expectation: the same on every host.
-const EXPECTED_STATE: &str = "fdeb0f6ab113aeb21f4fe6ce870df7488532d7ad78283b41ccaf8d21cd0f8e56";
+const EXPECTED_STATE: &str = "911ef4fef7d748bc52725c5bc9ebefd88513a22f4b6ca8d63c81d49817a64711";
 
 #[test]
 fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
