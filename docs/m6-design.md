@@ -2,7 +2,7 @@
 
 > Status: Draft for the M6.0 freeze · Parent: [plan.md](../plan.md) · Builds on: [m5-design.md](m5-design.md), [m4-design.md](m4-design.md), [m0-design.md](m0-design.md)
 
-This document is the design of M6. Items marked **(open)** are decided at the step §21 names, without changing a frozen decision. Revisions 2 and 3 of the draft answer the M6.0 design audit and its review, revision 4 adds shifts of asynchronous wakes after R6's witness search, and revision 5 replaces group orders with picks after the oracle's design (§23).
+This document is the design of M6. Items marked **(open)** are decided at the step §21 names, without changing a frozen decision. Revisions 2 and 3 of the draft answer the M6.0 design audit and its review, revision 4 adds shifts of asynchronous wakes after R6's witness search, revision 5 replaces group orders with picks after the oracle's design, and revision 6 classifies shifts by their preemption points and ranks the frontier by score before depth after R6's measured windows (§23).
 
 ---
 
@@ -168,6 +168,10 @@ The **asynchronous set** names the components whose wakes model a clock outside 
 
 Shifts are what reach a preemption at one instruction. A delay moves an event only after the event that sends it, and on `m5-reference` the interrupt that preempts a process is the timer's expiry, a self-wake that no delay moves. A shift moves the expiry itself. The timer is periodic and re-arms from each expiry, so a shift moves that expiry and every later one by `s`, as a timer started at another phase would. With `E` at least the slice, every instruction boundary of a slice is some shift's preemption point.
 
+Each shift value is a distinct schedule: the phase it gives the timer never rejoins the parent's, so no two values can be merged as the same run. What a race needs of a shift is where its effect meets the system, not the phase, so shifts are classified by that point (revision 6, §23.6). The **observer** is a bound beside the asynchronous set: the component a shift's effect is classified at, the CPU on `m5-reference`. A shift's **preemption point** is the number of the observer's dispatches, from the shift's branch point, before the first dispatch at the observer of an event the shifted wake caused. An event is caused by the wake when the wake's dispatch scheduled it, or an event the wake caused did (each step's scheduled counters, `Step::scheduled`). A shift whose effect reaches no observer dispatch before the stop has no preemption point, a class of its own. On `m5-reference` the CPU samples its interrupt only when it retires an instruction (`components/rv32i/src/cpu.rs`), so siblings with one preemption point preempt the same process at the same instruction. Of the siblings with one preemption point, the first in enumeration order, the smallest `|s|` with the earlier first, is run; each later one is a duplicate of it in this domain (§9.2).
+
+A sibling's preemption point is found by a **probe**: the sibling forked as a child (§9.3) and run until that observer dispatch, the stop, or the event limit, then dropped. A probe is never compared, extended, or checkpointed, and adds no coverage. Probes are counted and reported beside the runs, and the run budget does not count them.
+
 ## 8. Search Domain (D4)
 
 ### 8.1 Choice Points
@@ -220,12 +224,13 @@ Branch points are totally ordered by position, then kind (a pick before a delay 
 | scope | the links whose messages may be delayed, as jitter's scope: device, DMA, and interrupt links by default |
 | `E` | the most cycles per shift |
 | asynchronous set | the components whose wakes may be shifted: the timer on `m5-reference` (§7.6) |
+| observer | the component a shift's preemption point is counted at: the CPU on `m5-reference` (§7.6) |
 
 A search **exhausts** its bounds when every script within them has been run and compared, or classified a duplicate. That claim covers this domain and nothing else: no other delay or shift, no address-level ordering, and no ordering the model does not admit. A budget-limited search reports the frontier it left instead.
 
 The numerical bounds are frozen after the witnesses (§10) and the measured costs (§9.7) are known. Full exhaustion of `m5-reference` is required only where it is measured to fit. Exhaustion is always required on the small synthetic topologies (§17).
 
-`E` is frozen at M6.3 to the slice, 8,000 cycles on `m5-reference`. A preemption window sits at a fixed phase after the expiry that dispatched its process, and the timer is periodic with the slice as its period (§23.4), so `E` of the slice reaches every instruction boundary of every slice, of any race, with one shift. The measured need is lower and specific to R6 and R7: R6's windows need 5,015 to 6,226 cycles of one shift, R7's pinned witness 5,308, and its nearest pair of windows 358. `E` below the slice would fix the bound to these races' windows. Its cost at depth one is 16,000 shift values of about 22 seconds of one core each (§9.7), about 98 core-hours, so `m5-reference`'s shifts are searched with a budget, not exhausted.
+`E` is frozen at M6.3 to the slice, 8,000 cycles on `m5-reference`. A preemption window sits at a fixed phase after the expiry that dispatched its process, and the timer is periodic with the slice as its period (§23.4), so `E` of the slice reaches every instruction boundary of every slice, of any race, with one shift. The measured need is lower and specific to R6 and R7: R6's windows need 5,015 to 6,226 cycles of one shift, R7's pinned witness 5,308, and its nearest pair of windows 358. `E` below the slice would fix the bound to these races' windows. Run as cycle values, its depth one would be 16,000 shift values of about 22 seconds of one core each (§9.7), about 98 core-hours. Classified by preemption point (§7.6), a value costs a probe, and only one sibling per preemption point runs to the stop; the cost is measured once probes exist (O6).
 
 ### 9.2 Enumeration (D6)
 
@@ -234,7 +239,8 @@ The search explores scripts by deviation count, from 0 to `k`. From a parent run
 Every child is run to its stop rule and compared, with one exception: a **duplicate**, whose effective schedule is identical to its parent's or an earlier sibling's, and so whose run is identical too. Its result is that run's, so no comparison is lost. Duplicates are:
 
 - a delay whose effective delivery tick equals its parent's or a sibling's with a smaller `d`, as the lane's clamp can make it;
-- a shift whose effective dispatch point equals its parent's or a sibling's of the same sign and a smaller `|s|`, as the raise of §7.6 can make it.
+- a shift whose effective dispatch point equals its parent's or a sibling's of the same sign and a smaller `|s|`, as the raise of §7.6 can make it;
+- a shift whose preemption point (§7.6) is an earlier sibling's. Unlike the two above, its run is not identical to that sibling's: the timer's phase differs. It is a duplicate in the domain of preemption points, which is all that "exhausted" claims for shifts (§9.1).
 
 Two picks never duplicate each other or their parent: each dispatches another event at its branch point.
 
@@ -299,7 +305,7 @@ Dependencies run one way, from acceptance to verification to the runtime. The or
 The driver (`verification::search`) runs the tree of §9.2 against a target: a scenario and input variant, the run configuration, the plan, the reference recording each run is compared with, an adapter for any script, and a guide (§11.2).
 
 - **State.** The search state is the frontier, the explored scripts with their classes, the merged coverage, the round count, and the runs left. Checkpoints and the observations kept for forks are a store beside it, which never changes a result: a child without a checkpoint is run from its initial state.
-- **Frontier order.** An entry is a child: its script, its branch point, its depth, its parent's place among the explored scripts, its place among its siblings, and its candidates. Entries are ranked by depth, then by score, highest first, then by branch point, then by parent, then by sibling: a total order. The score is recomputed each round from the merged coverage.
+- **Frontier order.** An entry is a child: its script, its branch point, its depth, its parent's place among the explored scripts, its place among its siblings, and its candidates. Entries are ranked by score, highest first, then by depth, then by branch point, then by parent, then by sibling: a total order. The score is recomputed each round from the merged coverage.
 - **Rounds.** A round takes the first `B` entries, or all if fewer, and runs them on any number of threads. Each run produces its class, its observations, its children, its checkpoints, and the coverage it adds. The results are merged in frontier order: the class is appended to the explored scripts, the coverage merged, and the children entered. A round always completes. The search ends after a round when the frontier is empty, exhausting its bounds, or no runs are left, with the overshoot reported.
 - **A run.** The root runs from its initial state; a child is forked from its parent's latest stored checkpoint before its branch point, with the parent's observations before that checkpoint put in front of its own (§9.4), or run from its initial state. It steps to its stop rule, recording its choice points, its new deviation's duplicate classification, its trace for the guide, and a checkpoint at the first event boundary at or after each multiple of the checkpoint interval. A duplicate ends at its classification. A run that reaches the event limit is truncated, and one that faults fails, each ending there.
 - **Classes.** A duplicate is neither compared nor extended. Every other run is compared with the reference under the plan: agreed, diverged at an ordinal, or failed, as M5 judges (m5-design §14). Its children are those of §9.2, with the events pending at the stop only if it reached the stop.
@@ -344,7 +350,7 @@ Coverage is a reviewed JSON file, blessed and verified byte for byte as M5's rep
 
 ### 11.2 Coverage-Guided Order
 
-Within a deviation count, the search ranks its frontier by a score, then by branch point (§9.9). A child's score is the weight of the conflicting-pair orders (§11.1) its new deviation creates that the merged results have not covered. They are found exactly from the parent's recording, because a child runs as its parent up to the first dispatch its deviation changes, and every event scheduled before that dispatch keeps its key, except a later message of a delayed message's lane, which the lane's clamp may move. The candidates are the orders of the moved event with each event of its target that the parent's recording holds, that was scheduled before that dispatch, and whose key the move passes:
+The search ranks its frontier by a score, then by deviation count, then by branch point (§9.9), so a deeper child that covers new orders runs before a shallower one that covers none. A child's score is the weight of the conflicting-pair orders (§11.1) its new deviation creates that the merged results have not covered. They are found exactly from the parent's recording, because a child runs as its parent up to the first dispatch its deviation changes, and every event scheduled before that dispatch keeps its key, except a later message of a delayed message's lane, which the lane's clamp may move. The candidates are the orders of the moved event with each event of its target that the parent's recording holds, that was scheduled before that dispatch, and whose key the move passes:
 
 - **a pick** of `e` where `d` is the default: the first changed dispatch is the pick's own. `e` comes before every event of the group pending there that the parent dispatched before it;
 - **a delay** of message `m` by `d` cycles: the first changed dispatch is `m`'s. `m` comes at the tick the runtime computes from its send tick, its link's latency, and its lane's previous delivery, delayed by `d` (§7.3), with its phase and counter, and after every event between the two keys other than one of its lane;
@@ -423,7 +429,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 | **M6.0** | complete | Design freeze (this document) | docs |
 | **M6.1** | complete | Scripted schedules: identities and counts, scripted ranks and delays, admissibility, the `perturbation.bin` tags, the snapshot format (O2), fork; the empty script checked against the unscripted run; identity proven on every M0–M5 golden | code, tests |
 | **M6.2** | complete | Shifts (§7.6) in scripts, `perturbation.bin`, and snapshots; picks in place of M6.1's group orders (§7.2); choice points, the independent oracle on synthetic topologies, the feasibility gate (§9.7); R6–R8 fixtures and their witnesses (O4) | code, tests, fixtures |
-| **M6.3** | in progress | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; bounds frozen (O1, O3, O6) | code, CI |
+| **M6.3** | in progress | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); bounds frozen (O1, O3, O6) | code, CI |
 | **M6.4** | planned | Campaigns: every race found within the CI bounds or budget, the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
 | **M6.5** | planned | Schedule coverage and coverage-guided order; the report blessed (O5) | code, CI |
 | **M6.6** | planned | Schedule minimization, evidence, and cross-OS reproducers | code, CI |
@@ -496,3 +502,14 @@ Writing the oracle of §17 showed that revision 3's group orders did not reach e
 - **The change.** A pick decides one dispatch, among the events ready at it (§7.2). Every admissible order of a group is a sequence of picks, and a run's picks are read off its dispatches, so each order is reached by exactly one script. The oracle is an independent enumerator of dispatches on the naive model (§17).
 - **Costs.** An order of `n` events takes up to `n - 1` deviations instead of one, so `k` buys less reordering. Effective ranks, raised ranks, and minimization's one-inversion move go. M6.1's group orders, their tag 2 encoding, and the group choice point are replaced at M6.2. No script with a group order is pinned, so nothing committed changes.
 - **Runtime.** A scripted session schedules with plain counters, and the scheduler takes a named ready event of the next `(tick, phase)` in place of its least one. Keys stay `(tick, phase, sequence)`, and `EventKey` is unchanged (D12).
+
+### 23.6 Revision 6: Preemption Points
+
+Measuring R6 to freeze `E` (O1) showed that the shift domain grows with cycles, while a race needs only the point where a shift's effect meets a process.
+
+- **Measured.** On R6's run under the empty script, the timer expires every 8,000 cycles at a fixed phase. Each of `handoff`'s 8 windows is one store, 30 cycles, 1,800 to 1,810 cycles after the expiry whose handler dispatched it (2,987 for the first), so it moves with that expiry: only the next expiry, pulled back 5,015 to 6,226 cycles, reaches one, and every value of that range reaches the same instruction (`measure_r6s_windows_against_the_expiries`). Each of the other 98 wakes, shifted alone by every value within ±500, agrees (`measure_r6_under_every_other_timer_wake`, 7 hours 11 minutes on 10 threads). The run retires 45,346 instructions.
+- **The cost.** Each shift value is a distinct schedule, since the phase never rejoins, so neither a reduction (§8.3) nor a convergence cut (§9.5) merges two. At `E` of the slice, depth one held 99 × 16,000 values, about 98 core-hours (§9.7). R7 needs two shifts, and the frontier ranked depth first (§9.9), so no budget reached it behind depth one.
+- **Preemption points.** A shift is classified by its preemption point at the observer, and one sibling per point runs (§7.6, §9.2). The claim changes with it: for shifts, "exhausted" means every preemption point of every asynchronous wake within ±`E`, each once, and not every phase (§9.1). The classification reads only dispatches and the events each scheduled, so it is defined on the synthetic topologies, and the oracle (§17) checks it there with an observer.
+- **Probes.** A preemption point is found by a probe that runs only until the shift's effect reaches the observer (§7.6). On `m5-reference` that is at most a slice and the shift past the branch point, far less than a run to the stop.
+- **Order.** The frontier ranks by score before depth (§9.9, §11.2), so a deeper child that covers new conflicting-pair orders is not held behind every shallower one. Exhaustion and its claim are unchanged; only what a budget reaches first changes.
+- **Not decided here.** Whether R7 is found within a CI budget is measured at M6.4 (§22). O6 is answered from the measured cost of probes and of one run per preemption point.
