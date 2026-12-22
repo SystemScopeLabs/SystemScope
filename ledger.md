@@ -18,7 +18,7 @@ nobody has checked.
 | 2026-09-27 | A milestone is released as an annotated tag only, with no GitHub Release. | The tag chain is enough. |
 | 2026-10-18 | No broad local `cargo mutants` run without a memory cap: narrow filters, `--in-diff`, or the Mutants workflow. | Looping mutants filled 99% of RAM; only CI caps each run. |
 | 2026-11-19 | The weekly full mutation sweep is dropped; pull requests are gated on their changed lines, and the full sweep runs on demand. | 26 of the last 30 weekly runs had failed and nobody took up their findings; each cost 20 shards of up to 2.5 hours. |
-| 2026-12-22 | M6's search must find R1–R3, R5, and R8; R6 and R7 pass by their pinned witnesses; a race's search gets at most one 6-hour CI job (m6-design §23.9). | The design itself says a budgeted search does not find R7. |
+| 2026-12-22 | M6's search must find R1–R3, R5, and R8; R6 and R7 pass by their pinned witnesses; a race's search gets at most one 6-hour CI job and 6,000 runs (m6-design §23.9). | The design itself says a budgeted search does not find R7. |
 
 ## Before or during M6.4
 

@@ -547,8 +547,8 @@ Running rounds on `m5-reference` with the frozen bounds showed that the search s
 Fixed before any M6.4 campaign, so that no result can move it.
 
 - **The conflict.** §22 asked the search to find every planted race within the CI bounds or budget, while §23.7 says a budget-limited search does not find R7: it needs two shifts, `k` = 2 holds about 10^12 scripts, and its second shift ranks behind every depth-one child.
-- **Required of the search.** R1–R3, R5, and R8. Only R8 is measured to be within reach: 358 single picks find it (§9.7). Whether the search finds R1–R3 and R5 within budget is not measured, so the criterion can fail, and then the result is reported as it is.
+- **Required of the search.** R1–R3, R5, and R8. None is measured to be within reach. 358 single picks find R8 (§9.7), but that judged every pick, not the frontier's first runs: R8's witness is child 27,089 of the root's 1,762,623, and its search found nothing in 6,001 runs. R1–R3 and R5 are not measured. So the criterion can fail, and then the result is reported as it is.
 - **Required by witness.** R6 and R7. Their pinned witnesses reproduce them, M4 locates them, and they are minimized and replayed like any finding. R6's window is first reached at rank 58,086, measured with `D` = 0 (§23.7), and the runs needed to get there are not measured. The search still runs on both and reports what it finds.
-- **Budget.** A race's search gets at most one CI job of 6 hours. The run budget that fits is fixed from a timing on the CI runner before the first campaign, and is not raised because a required race was missed.
+- **Budget.** A race's search gets at most one CI job of 6 hours and 6,000 runs, in rounds of `B` = 8, and neither is raised because a required race was missed. The runs come from a timing on the CI runner (ubuntu, 4 cores, R6): 97 runs, a round of 8 in 24.7 seconds, 8.0 GB at the peak, so 6,000 take about 5 hours 10 minutes. The other races and memory past 97 runs are not measured.
 - **What M6 does not claim.** That the search finds a race needing two shifts, or R6 within a budget.
 
