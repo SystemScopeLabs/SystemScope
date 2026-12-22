@@ -291,6 +291,12 @@ impl State {
         }
         for _ in 0..count {
             let pid = d.u64()?;
+            if s.procs.keys().next_back().is_some_and(|&last| pid <= last) {
+                return Err(DecodeError::InvalidTag {
+                    what: "pid order",
+                    tag: 0,
+                });
+            }
             let ended = d.bool()?;
             let released = d.bool()?;
             let items = d.len()?;
@@ -748,6 +754,26 @@ mod tests {
     use super::*;
     use systemscope_contracts::component::ComponentId;
     use systemscope_contracts::trace::{TraceAt, TraceOrigin};
+
+    #[test]
+    fn a_decoded_state_has_each_pid_once_in_order() {
+        let state = |pids: [u64; 2]| {
+            let mut e = Encoder::new();
+            e.len(2);
+            for pid in pids {
+                e.u64(pid);
+                e.bool(false);
+                e.bool(false);
+                e.len(0);
+            }
+            e.u8(0);
+            e.u8(0);
+            State::decode(&e.into_bytes()).is_ok()
+        };
+        assert!(state([1, 2]));
+        assert!(!state([2, 1]));
+        assert!(!state([1, 1]));
+    }
 
     fn record(kind: &'static str, fields: Vec<(&'static str, Value)>) -> TraceRecord {
         TraceRecord {
