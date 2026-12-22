@@ -210,7 +210,8 @@ impl Ram {
             match self.pages.entry(page_index(at)) {
                 Entry::Occupied(mut page) => {
                     page.get_mut()[start..start + n].copy_from_slice(chunk);
-                    if page.get().iter().all(|&b| b == 0) {
+                    // Only a write of zeros can leave the page all zero.
+                    if chunk.iter().all(|&b| b == 0) && page.get().iter().all(|&b| b == 0) {
                         page.remove();
                     }
                 }
