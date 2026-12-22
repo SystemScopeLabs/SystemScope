@@ -4,6 +4,7 @@
 //! encoding is the only source of truth: [`Trace::digest`] hashes that encoding, and the
 //! exporters in [`crate::export`] are views of the same records.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use std::fmt;
@@ -414,13 +415,14 @@ pub(crate) fn check_prefix(
             TraceOrigin::Runtime => {
                 let ev = dispatched_event(r).ok_or(malformed)?;
                 let at = |k: EventKey| (k.tick, k.phase);
-                if current.is_none_or(|k| at(k) != at(ev.key)) {
-                    if current.is_some_and(|k| at(ev.key) < at(k)) {
-                        return Err(malformed);
+                match current.map(|k| at(ev.key).cmp(&at(k))) {
+                    None | Some(Ordering::Greater) => group.clear(),
+                    Some(Ordering::Less) => return Err(malformed),
+                    Some(Ordering::Equal) => {
+                        if !scripted && current.is_some_and(|k| ev.key <= k) {
+                            return Err(malformed);
+                        }
                     }
-                    group.clear();
-                } else if !scripted && current.is_some_and(|k| ev.key <= k) {
-                    return Err(malformed);
                 }
                 if !group.insert(ev.key.sequence) {
                     return Err(malformed);

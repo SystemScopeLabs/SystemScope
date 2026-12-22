@@ -643,6 +643,20 @@ fn resume_trace_accepts_only_the_matching_prefix_once() {
     cut.records.remove(last);
     assert!(restored(&snapshot).resume_trace(cut).is_err());
 
+    // A dispatch of an earlier phase cannot follow a later one.
+    let mut backwards = prefix.clone();
+    let first = backwards
+        .records
+        .iter()
+        .find(|r| r.kind == systemscope_contracts::trace::DISPATCH_KIND)
+        .unwrap()
+        .clone();
+    backwards.records.push(first);
+    assert_eq!(
+        restored(&snapshot).resume_trace(backwards),
+        Err(ResumeError::MalformedRecord(prefix.records.len()))
+    );
+
     // The empty prefix matches only a snapshot taken right after init.
     let (fresh, empty, _) = checkpoint(0);
     let init_only = Trace {
