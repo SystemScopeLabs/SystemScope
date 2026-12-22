@@ -14,6 +14,7 @@ use systemscope_contracts::time::{
     ClockDomainId, Duration, Frequency, Rounding, SimulationClock, Tick,
 };
 use systemscope_contracts::topology::LinkLatency;
+use systemscope_contracts::trace::TraceOrigin;
 use systemscope_runtime::choice::{BranchPoint, Choice, ChoiceError, Recording, choice_points};
 use systemscope_runtime::jitter::{Jitter, LinkSet};
 use systemscope_runtime::runtime::{Dispatched, Runtime, RuntimeError, SessionConfig};
@@ -22,6 +23,7 @@ use systemscope_runtime::script::{EventId, Script, ScriptState};
 use systemscope_runtime::snapshot::{SCRIPTED_FORMAT_VERSION, SNAPSHOT_FORMAT_VERSION};
 use systemscope_runtime::ties::Ties;
 use systemscope_runtime::topology::{ElaborationError, TopologyBuilder};
+use systemscope_runtime::trace::ResumeError;
 
 /// Ticks per cycle of the test clock (1 GHz on the default 1 ps tick).
 const CYCLE: u64 = 1000;
@@ -319,6 +321,35 @@ fn a_pick_dispatches_a_ready_event_in_place_of_the_default() {
             (4, "r3"),
         ])
     );
+}
+
+#[test]
+fn a_trace_reordered_by_a_pick_resumes() {
+    // Wake 2 is picked ahead of read 0, so the trace's sequences go down within a tick.
+    let script = picked(msg(0), vec![wake(1)]);
+    let mut rt = platform(script.clone());
+    rt.start_trace().unwrap();
+    rt.init().unwrap();
+    while rt.step().unwrap().is_some() {}
+    let snapshot = rt.snapshot().unwrap();
+    let trace = rt.take_trace().unwrap();
+    let resume = |trace| {
+        let mut resumed = platform(script.clone());
+        resumed.restore(&snapshot).unwrap();
+        resumed.resume_trace(trace)
+    };
+    assert_eq!(resume(trace.clone()), Ok(()));
+    // A sequence dispatched twice is still refused.
+    let first = trace
+        .records
+        .iter()
+        .position(|r| r.origin == TraceOrigin::Runtime)
+        .unwrap();
+    let mut twice = trace;
+    twice
+        .records
+        .insert(first + 1, twice.records[first].clone());
+    assert_eq!(resume(twice), Err(ResumeError::MalformedRecord(first + 1)));
 }
 
 #[test]

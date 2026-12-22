@@ -4,6 +4,8 @@
 //! encoding is the only source of truth: [`Trace::digest`] hashes that encoding, and the
 //! exporters in [`crate::export`] are views of the same records.
 
+use std::collections::BTreeSet;
+
 use std::fmt;
 
 use systemscope_contracts::canonical::CanonicalEvent;
@@ -389,15 +391,20 @@ pub(crate) fn dispatched_event(r: &TraceRecord) -> Option<CanonicalEvent> {
 }
 
 /// Checks that `records` is a well-formed trace prefix whose dispatch history ends at
-/// `last` with execution digest `digest`.
+/// `last` with execution digest `digest`. In a `scripted` session a pick dispatches a later
+/// sequence first (`docs/m6-design.md` §7.2), so only a repeated one is out of order
+/// within a `(tick, phase)`.
 pub(crate) fn check_prefix(
     records: &[TraceRecord],
     components: usize,
     last: Option<EventKey>,
     digest: &[u8; 32],
+    scripted: bool,
 ) -> Result<(), ResumeError> {
     let mut replayed = [0; 32];
     let mut current: Option<EventKey> = None;
+    // The sequences dispatched so far in `current`'s `(tick, phase)`.
+    let mut group = BTreeSet::new();
     for (index, r) in records.iter().enumerate() {
         let malformed = ResumeError::MalformedRecord(index);
         if r.component.0 as usize >= components {
@@ -406,7 +413,16 @@ pub(crate) fn check_prefix(
         match r.origin {
             TraceOrigin::Runtime => {
                 let ev = dispatched_event(r).ok_or(malformed)?;
-                if current.is_some_and(|k| ev.key <= k) {
+                let at = |k: EventKey| (k.tick, k.phase);
+                if current.is_none_or(|k| at(k) != at(ev.key)) {
+                    if current.is_some_and(|k| at(ev.key) < at(k)) {
+                        return Err(malformed);
+                    }
+                    group.clear();
+                } else if !scripted && current.is_some_and(|k| ev.key <= k) {
+                    return Err(malformed);
+                }
+                if !group.insert(ev.key.sequence) {
                     return Err(malformed);
                 }
                 replayed = chain(&replayed, &ev);

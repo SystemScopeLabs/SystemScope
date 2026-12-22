@@ -384,6 +384,7 @@ impl Runtime {
             self.slots.len(),
             self.scheduler.last_dispatched(),
             &self.execution_digest,
+            self.script.is_some(),
         )?;
         self.trace = Some(prefix.records);
         self.freshly_restored = false;
