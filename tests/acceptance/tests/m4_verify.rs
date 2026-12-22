@@ -14,6 +14,7 @@ use systemscope_acceptance::m3::golden::Golden;
 use systemscope_acceptance::m4::verify::{self, CPU_PATH};
 use systemscope_contracts::trace::Value;
 use systemscope_rv32::m3::Scenario;
+use systemscope_rv32::spike_adapter::injective_rs1;
 use systemscope_rv32::workspace_root;
 use systemscope_verify::backend::{Backend, Side, run};
 use systemscope_verify::bundle::{
@@ -677,21 +678,6 @@ fn sp1_a_patched_pc_diverges_at_the_next_retirement() {
     let event = b.event_index("arch", 0).unwrap();
     let input = patch(event, "pc", pc, pc ^ 0x4);
     expect_field(&fixture, &b, &expected, input, 1, "pc");
-}
-
-/// Whether `insn` is `ADD`, `SUB`, `XOR`, `ADDI`, or `XORI` with `rd` and `rs1` not `x0`,
-/// so that flipping bit 0 of `x[rs1]` changes `rd_value`. `SUB` and `XOR` also need
-/// `rs2 ≠ rs1`, since `x - x` and `x ^ x` are 0 whatever `x` is. Returns `rs1`.
-fn injective_rs1(insn: u32) -> Option<u32> {
-    let (opcode, rd, funct3) = (insn & 0x7f, (insn >> 7) & 0x1f, (insn >> 12) & 0x7);
-    let (rs1, rs2, funct7) = ((insn >> 15) & 0x1f, (insn >> 20) & 0x1f, insn >> 25);
-    let ok = match (opcode, funct3, funct7) {
-        (0x13, 0 | 4, _) => true,
-        (0x33, 0, 0) => true,
-        (0x33, 0, 0x20) | (0x33, 4, 0) => rs2 != rs1,
-        _ => false,
-    };
-    (ok && rd != 0 && rs1 != 0).then_some(rs1)
 }
 
 /// The registers after the first `n` observations: reset leaves them 0, and only
