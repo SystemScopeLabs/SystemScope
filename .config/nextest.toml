@@ -18,6 +18,8 @@ slow-timeout = { period = "300s" }
 # cargo-mutants runs (.github/workflows/mutants.yml): a mutant that loops is one its test
 # catches, so kill it well before cargo-mutants' own timeout calls the run inconclusive.
 [profile.mutants]
+# The first failure catches the mutant: going on would wait out each looping test in turn.
+fail-fast = true
 slow-timeout = { period = "30s", terminate-after = 2 }
 
 [profile.ci]
