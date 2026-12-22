@@ -115,7 +115,10 @@ fn stepped(script: &Script) -> (RuntimeBackend, Choices) {
         .unwrap();
     let mut rec = Choices::after_init(b.runtime().unwrap());
     while !b.finished().unwrap() {
+        let before = rec.steps.len();
         b.step_recorded(&mut rec).unwrap();
+        // A step that records nothing would loop here.
+        assert!(rec.steps.len() > before);
     }
     rec.stop(b.runtime().unwrap()).unwrap();
     (b, rec)

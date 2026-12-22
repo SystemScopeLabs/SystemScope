@@ -178,7 +178,7 @@ impl Reach {
             return Ok(None);
         };
         match origin {
-            Some(o) if self.bounds.delay > 0 && self.bounds.scope.contains(link) => {
+            Some(o) if self.bounds.scope.contains(link) => {
                 let tick = o.delayed(self.bounds.delay, &self.domains)?;
                 Ok(Some(EventKey { tick, ..key }))
             }

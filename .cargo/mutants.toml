@@ -9,6 +9,9 @@ test_tool = "nextest"
 exclude_globs = ["tests/acceptance/**", "xtask/**", "tests/rv32/**"]
 # Mutants that are equivalent to the code, each by name so a moved line stays matched.
 exclude_re = [
+    # An event's delayed and shifted keys carry its own sequence, so none equals a later
+    # event's key.
+    'replace > with >= in OrderReader::read$',
     # `|` to `^` is equivalent wherever the operands share no set bits, which is how
     # immediates, CSR images, and page-table entries are assembled; all 48 such survivors
     # in the first full run were of that kind. `|` to `&` still runs.

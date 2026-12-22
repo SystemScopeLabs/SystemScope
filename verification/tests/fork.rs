@@ -28,6 +28,8 @@ fn run_on(b: &mut RuntimeBackend, mut rec: Recording) -> Run {
     while !b.finished().unwrap() {
         checkpoints.push(b.checkpoint().unwrap());
         b.step_recorded(&mut rec).unwrap();
+        // A step that records nothing would loop here, keeping checkpoints without end.
+        assert_eq!(rec.steps.len(), checkpoints.len());
     }
     rec.stop(b.runtime().unwrap()).unwrap();
     let streams = profile()
