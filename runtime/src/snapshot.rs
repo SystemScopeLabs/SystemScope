@@ -5,6 +5,8 @@
 //! whole snapshot, checks it against the resuming session in a fixed order, and only then
 //! hands each component its own bytes. Trace state is never part of a snapshot.
 
+use std::collections::BTreeSet;
+
 use systemscope_contracts::canonical::{CanonicalEvent, DecodeError, Decoder, Encoder};
 use systemscope_contracts::component::{ComponentId, Delivered};
 use systemscope_contracts::event::EventKey;
@@ -535,11 +537,20 @@ impl Runtime {
             ));
         }
         let mut queue = Vec::with_capacity(snap.queue.len());
+        let mut identities = BTreeSet::new();
         for (ev, id) in snap.queue {
             self.check_event(&ev)?;
             if id.is_some() != script.is_some() {
                 return Err(RestoreError::InvalidState(
                     "a queued event's identity does not match the session",
+                ));
+            }
+            // A pick finds its event by identity, so a wrong one would redirect it.
+            if let (Some(id), Some(script)) = (id, &script)
+                && !(script.scheduled(id) && self.names(id, &ev) && identities.insert(id))
+            {
+                return Err(RestoreError::InvalidState(
+                    "a queued event's identity is not that event's",
                 ));
             }
             let CanonicalEvent {
@@ -581,6 +592,19 @@ impl Runtime {
         self.rngs = rngs;
         self.execution_digest = snap.execution_digest;
         Ok(())
+    }
+
+    /// Whether `id` can name `ev`, which passed [`Runtime::check_event`].
+    fn names(&self, id: EventId, ev: &CanonicalEvent) -> bool {
+        match (id, &ev.delivery) {
+            (EventId::Msg { link, dir, .. }, Delivered::Message { port, .. }) => {
+                // The receiving port's end of the link: the sender is at the other one.
+                let end = self.peers[ev.target.0 as usize][usize::from(port.0)];
+                (link, dir) == (end.link, 1 - end.dir)
+            }
+            (EventId::Wake { component, .. }, Delivered::Wake { .. }) => component == ev.target.0,
+            _ => false,
+        }
     }
 
     /// A queued event must be one this topology could have scheduled.

@@ -415,6 +415,65 @@ fn a_scripted_snapshot_restores_at_every_event_only_into_the_same_script() {
 }
 
 #[test]
+fn a_snapshot_with_a_wrong_queued_identity_is_refused() {
+    let mut rt = platform(Some(Script::default()));
+    rt.init().unwrap();
+    let snapshot = rt.snapshot().unwrap();
+    let encoded = |id: EventId| {
+        let mut e = Encoder::new();
+        id.encode(&mut e);
+        e.into_bytes()
+    };
+    // `from`'s queued identity replaced by `to`. The queue follows the counts, so its
+    // copy of the bytes is the last one.
+    let renamed = |snapshot: &[u8], from: EventId, to: EventId| {
+        let from = [&[1][..], &encoded(from)].concat();
+        let at = (0..=snapshot.len() - from.len())
+            .rfind(|&i| snapshot[i..].starts_with(&from))
+            .unwrap();
+        let rest = &snapshot[at + from.len()..];
+        [&snapshot[..at], &[1], &encoded(to), rest].concat()
+    };
+    let elsewhere = EventId::Msg {
+        link: 9,
+        dir: 0,
+        ordinal: 0,
+    };
+    let back = EventId::Msg {
+        link: 0,
+        dir: 1,
+        ordinal: 0,
+    };
+    let other = EventId::Wake {
+        component: 1,
+        ordinal: 0,
+    };
+    for (from, to) in [
+        (wake(1), wake(0)),
+        (wake(1), wake(99)),
+        (msg(1), msg(99)),
+        (msg(1), elsewhere),
+        (msg(1), back),
+        (wake(1), other),
+    ] {
+        assert!(
+            matches!(
+                platform(Some(Script::default())).restore(&renamed(&snapshot, from, to)),
+                Err(RuntimeError::Restore(RestoreError::InvalidState(_)))
+            ),
+            "{from:?} as {to:?}"
+        );
+    }
+    // Read 0 is dispatched, so its identity is free: a queued wake still cannot take it.
+    rt.step().unwrap().unwrap();
+    let later = rt.snapshot().unwrap();
+    assert!(matches!(
+        platform(Some(Script::default())).restore(&renamed(&later, wake(1), msg(0))),
+        Err(RuntimeError::Restore(RestoreError::InvalidState(_)))
+    ));
+}
+
+#[test]
 fn a_fork_resumes_a_parent_as_the_child_runs_from_init() {
     // The child delays read 3, sent while wake 3 is dispatched: it extends the parent's
     // empty script up to that event.

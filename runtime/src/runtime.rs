@@ -170,7 +170,7 @@ pub struct Runtime {
     pub(crate) rngs: Vec<Xoshiro256StarStar>,
     pub(crate) slots: Vec<SlotInfo>,
     /// `peers[component][port]` is the other end of that port's link.
-    peers: Vec<Vec<Peer>>,
+    pub(crate) peers: Vec<Vec<Peer>>,
     /// Links in declaration order, for the trace header and the topology hash.
     links: Vec<LinkDecl>,
     pub(crate) topology_hash: [u8; 32],
