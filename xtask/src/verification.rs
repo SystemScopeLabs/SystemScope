@@ -60,7 +60,8 @@ pub(crate) fn mutants_run(targets: &'static [m4m::Target], name: &str, out: &str
         return ExitCode::FAILURE;
     }
     let out = format!("{out}/{}", target.name);
-    let _ = fs::remove_dir_all(root().join(&out));
+    // Only the earlier run's own output: `<out>` is the caller's argument.
+    let _ = fs::remove_dir_all(root().join(&out).join("mutants.out"));
     // cargo-mutants creates `<out>/mutants.out`, but not `<out>`.
     if let Err(e) = fs::create_dir_all(root().join(&out)) {
         eprintln!("{out}: {e}");
