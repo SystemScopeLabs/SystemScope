@@ -1217,3 +1217,36 @@ fn a_forked_parents_recording_offers_the_passes_of_the_whole_one() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn bounds_past_what_a_count_holds_saturate_instead_of_overflowing() {
+    let topology = crossing();
+    let (rec, _) = record(&topology, &Script::default());
+    let bounds = |delay, shift| Bounds {
+        deviations: 1,
+        delay,
+        shift,
+        scope: LinkSet(u128::MAX),
+        asynchronous: (0..8).collect(),
+        observer: None,
+    };
+    let kids = |delay, shift| {
+        Children::new(&Script::default(), None, &rec, &bounds(delay, shift)).unwrap()
+    };
+    let delayed = kids(1 << 63, 0);
+    assert_eq!(delayed.len(), usize::MAX);
+    assert!(delayed.get(usize::MAX - 1).is_some());
+
+    let shifted = kids(0, u64::MAX);
+    assert_eq!(shifted.len(), usize::MAX);
+    // The first shift sibling, at the same place whatever the bound.
+    let one = kids(0, 1);
+    let shift_of = |c: &Children, i| c.get(i).unwrap().script.shifts.first().map(|s| s.1);
+    let first = (0..one.len())
+        .find(|&i| shift_of(&one, i).is_some())
+        .unwrap();
+    let max = usize::try_from(i64::MAX).unwrap();
+    assert_eq!(shift_of(&shifted, first), Some(-1));
+    assert_eq!(shift_of(&shifted, first + max - 1), Some(-i64::MAX));
+    assert_eq!(shift_of(&shifted, first + max), Some(1));
+}

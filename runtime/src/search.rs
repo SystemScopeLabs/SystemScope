@@ -82,11 +82,12 @@ impl Children {
         let ends = points
             .iter()
             .map(|p| {
-                total += match &p.choice {
+                // Saturated: a search stops at its budget long before such a count.
+                total = total.saturating_add(match &p.choice {
                     Choice::Pick { ready, .. } => ready.len(),
                     Choice::Delay(_) => delay,
                     Choice::Shift(_) => shifts.saturating_mul(2),
-                };
+                });
                 total
             })
             .collect();
@@ -130,8 +131,12 @@ impl Children {
                 script.delays.sort();
             }
             Choice::Shift(id) => {
-                let m = i64::try_from(at).expect("below twice an i64") + 1;
-                let s = if m <= self.shift { -m } else { m - self.shift };
+                // `-1` to `-E`, then `1` to `E`, without forming `2E`.
+                let (at, shift) = (at as u64, self.shift.unsigned_abs());
+                let s = match at.checked_sub(shift) {
+                    None => -(at as i64) - 1,
+                    Some(later) => later as i64 + 1,
+                };
                 script.shifts.push((*id, s));
                 script.shifts.sort();
             }
