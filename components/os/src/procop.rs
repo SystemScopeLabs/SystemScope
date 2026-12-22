@@ -94,7 +94,7 @@ use crate::boot::{
     STATUS_ERROR_SHIFT,
 };
 use crate::config::{FRAME_ACTION, FRAME_BYTES, KernelConfig};
-use crate::core::{Access, Completion, CoreError, chunks};
+use crate::core::{Access, Completion, CoreError, MAX_ACCESS, chunks};
 use crate::image::{BootImage, DiskBoot, ProcessPlan, UserLayout, perm_str};
 use crate::interrupts::{M5, M5Config, M5Stage};
 use crate::process::{CONTEXT_BYTES, Context, Pcb, ProcState, Processes, Violation};
@@ -300,8 +300,22 @@ fn shutdown_chunks(config: &KernelConfig) -> Vec<(u64, u64)> {
     chunks(u64::from(config.trap_frame) + FRAME_ACTION, 8)
 }
 
-fn staged_chunks(config: &KernelConfig, len: u32) -> Vec<(u64, u64)> {
-    chunks(config.staging.base, u64::from(len))
+/// Read `step` of the first `len` staging bytes, the `step`th of `chunks`. Computed, not
+/// listed: a late header table makes `len` large, and every step asks. Staging is aligned
+/// to the access size (validated), so no access crosses a page.
+fn staged_chunk(base: u64, len: u32, step: u32) -> Option<(u64, u64)> {
+    let at = u64::from(step) * MAX_ACCESS;
+    (at < u64::from(len)).then(|| (base + at, MAX_ACCESS.min(u64::from(len) - at)))
+}
+
+/// How many reads the first `len` staging bytes take.
+fn staged_steps(len: u32) -> usize {
+    u64::from(len).div_ceil(MAX_ACCESS) as usize
+}
+
+/// The bytes the first `step` staging reads return.
+fn staged_read_len(len: u32, step: u32) -> usize {
+    (u64::from(step) * MAX_ACCESS).min(u64::from(len)) as usize
 }
 
 /// The bytes the first `step` accesses of a read of `chunks` return.
@@ -391,7 +405,7 @@ impl ProcOp {
             Stage::Return { .. } => 2,
             Stage::Command { .. } => 4,
             Stage::Poll { .. } | Stage::Ack { .. } => 1,
-            Stage::Staged { len, .. } => staged_chunks(config, *len).len(),
+            Stage::Staged { len, .. } => staged_steps(*len),
             Stage::M5 { m5, stage } => stage.steps(config, m5),
         };
         u32::try_from(n).expect("a bounded number of accesses")
@@ -402,7 +416,7 @@ impl ProcOp {
         match &self.stage {
             Stage::Create { space, .. } | Stage::Load { space, .. } => space.data_len(step),
             Stage::ReadFrame => read_len(&frame_chunks(config), step),
-            Stage::Staged { len, .. } => read_len(&staged_chunks(config, *len), step),
+            Stage::Staged { len, .. } => staged_read_len(*len, step),
             Stage::Output { buffer, done, .. } if step > 0 => buffer.chunk(*done).1 as usize,
             Stage::M5 { m5, stage } => stage.data_len(config, m5, step),
             Stage::Dispatch { .. }
@@ -516,7 +530,7 @@ impl ProcOp {
                 data: ACK_DONE.to_le_bytes().to_vec(),
             }),
             Stage::Staged { len, .. } => {
-                let (addr, len) = *staged_chunks(config, *len).get(step)?;
+                let (addr, len) = staged_chunk(config.staging.base, *len, step as u32)?;
                 Some(Access::Read {
                     addr,
                     len: len as u32,
@@ -1170,5 +1184,26 @@ impl Model {
             ],
         ));
         self.dispatch_next(pid, notes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computed_staging_reads_are_the_listed_ones() {
+        let base = 3 * crate::core::PAGE - 2 * MAX_ACCESS;
+        for len in [0, 1, 15, 16, 17, 32, 33, 4095, 4096, 4097] {
+            let listed = chunks(base, u64::from(len));
+            assert_eq!(staged_steps(len), listed.len(), "{len}");
+            for step in 0..=listed.len() as u32 {
+                assert_eq!(
+                    staged_chunk(base, len, step),
+                    listed.get(step as usize).copied()
+                );
+                assert_eq!(staged_read_len(len, step), read_len(&listed, step));
+            }
+        }
     }
 }
