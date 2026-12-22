@@ -323,9 +323,11 @@ impl DiskBoot {
         Ok(())
     }
 
-    /// The staging size, as the table check takes it (below 4 GiB, as validated).
+    /// The staging size, as the table check takes it (below 4 GiB, as validated): whole
+    /// blocks only, since the controller writes a file's last block in full.
     pub fn staging_size(config: &KernelConfig) -> u32 {
-        u32::try_from(config.staging.size).unwrap_or(u32::MAX)
+        let size = u32::try_from(config.staging.size).unwrap_or(u32::MAX);
+        size - size % BLOCK_SIZE as u32
     }
 
     /// The canonical encoding, as the snapshot stores it after the configuration.

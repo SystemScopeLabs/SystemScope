@@ -331,6 +331,24 @@ fn a_table_larger_than_staging_is_invalid() {
 }
 
 #[test]
+fn an_entry_whose_last_block_would_leave_staging_is_invalid() {
+    // 513 bytes fit a 528-byte window, but the controller writes two whole blocks.
+    let d = disk::disk(&[vec![0x5A; 513]], BLOCKS);
+    let config = KernelConfig {
+        staging: systemscope_os::Window {
+            base: STAGING,
+            size: 528,
+        },
+        ..config()
+    };
+    let mut h = Harness::with_disk(config, boot_config(), MockBlk::new(d.clone()));
+    h.boot();
+    let expected = disk::expect(&d, BLOCKS, 512, 3072, &BTreeMap::new());
+    assert!(matches!(&expected, Boot::Fail(e) if e.starts_with("invalid executable table")));
+    check_against_oracle(&h, &expected);
+}
+
+#[test]
 fn a_controller_error_on_the_table_shuts_down_and_on_an_entry_fails_only_it() {
     let files = vec![prog(1, 0), prog(2, 0), prog(3, 0)];
     let d = disk::disk(&files, BLOCKS);

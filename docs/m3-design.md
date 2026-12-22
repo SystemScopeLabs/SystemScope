@@ -624,7 +624,7 @@ The table is valid when:
 
 - every entry has `1 ≤ start_lba`, `byte_len ≥ 1`, and `ceil(byte_len / 512)` blocks that end within the disk capacity;
 - entries do not overlap each other or LBA 0;
-- `byte_len` ≤ the staging size;
+- `byte_len` ≤ the staging size rounded down to whole blocks (the last block is transferred in full);
 - unused entry slots and every reserved byte are zero.
 
 An invalid table shuts the kernel down with reason 1 and an `os.shutdown` detail that names the check. The table is the entire "storage software" of M3. It has no names, directories, or writes.
