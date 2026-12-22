@@ -162,7 +162,7 @@ pub fn kernel_megapage(config: &KernelConfig) -> u64 {
 /// - **Megapages:** the RAM base is 4 MiB aligned and below the Sv32 physical limit; the
 ///   trap frame and staging lie in the kernel megapage, so the trampoline reaches them
 ///   under any `satp`; the frame pool is page-aligned, below the limit, and outside the
-///   kernel megapage.
+///   kernel megapage. The kernel megapage is not the MMIO megapage.
 /// - **Layout:** `USER_BASE` and `STACK_TOP` page-aligned, at least one stack page,
 ///   `USER_BASE` below the stack, and no stack page in the slot of either megapage.
 fn validate_layout(config: &KernelConfig, layout: &UserLayout) -> Result<(), PlanError> {
@@ -178,6 +178,9 @@ fn validate_layout(config: &KernelConfig, layout: &UserLayout) -> Result<(), Pla
     // megapage ends at 4 GiB at most.
     if !kernel.is_multiple_of(MEGAPAGE) {
         return layout_err("the RAM base is not a 4 MiB aligned Sv32 address");
+    }
+    if kernel == MMIO_MEGAPAGE {
+        return layout_err("the kernel megapage is the MMIO megapage");
     }
     let frame = config.frame();
     if !mega.contains(frame.base, frame.size) {

@@ -8,7 +8,7 @@ use common::procs::config;
 use common::procs::*;
 use common::{restore_into, snapshot_of};
 use systemscope_elf::{BLOCK_SIZE, Perms};
-use systemscope_os::image::{MAX_PROCESSES, PHYS_LIMIT, valid_perms};
+use systemscope_os::image::{MAX_PROCESSES, MMIO_MEGAPAGE, PHYS_LIMIT, valid_perms};
 use systemscope_os::{
     DiskBoot, KernelConfig, ModeledKernel, PlanError, ProcessPlan, UserLayout, Window,
 };
@@ -58,6 +58,22 @@ fn the_ram_base_must_be_megapage_aligned() {
         layout_err(&plan(), c),
         Some(PlanError::Layout(
             "the RAM base is not a 4 MiB aligned Sv32 address"
+        ))
+    );
+}
+
+#[test]
+fn the_kernel_megapage_is_not_the_mmio_megapage() {
+    let mut c = config();
+    let by = c.ram.base - MMIO_MEGAPAGE;
+    c.ram.base -= by;
+    c.trap_frame -= by as u32;
+    c.staging.base -= by;
+    c.frame_pool.base -= by;
+    assert_eq!(
+        layout_err(&plan(), c),
+        Some(PlanError::Layout(
+            "the kernel megapage is the MMIO megapage"
         ))
     );
 }
