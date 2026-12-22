@@ -1061,3 +1061,96 @@ fn measure_where_the_frontier_ranks_r6_and_r7() {
         );
     }
 }
+
+/// What the search's rounds cost on R6 with the frozen bounds (`docs/m6-design.md` §9.1):
+/// the root's round, a round of the whole frontier's best, and rounds of the witness
+/// wake's shifts alone, which probe from the root's checkpoints and fold.
+/// Measured 2026-12-22 on 8 threads: the root's round leaves 1,762,623 children and takes
+/// 6.8 s; the next round's 8 runs leave 15,756,430, about 1.75M each, and take 15 s; the
+/// process then holds over 8 GiB, and the retained 12.3M entries encode to 1.09 GB. The
+/// frontier holds every child of depth two, so a budget of more than a few rounds does not
+/// fit in memory at `k` = 2.
+#[test]
+#[ignore = "a measurement of minutes"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "a measurement reads wall-clock time around each round"
+)]
+fn measure_what_the_searchs_rounds_cost() {
+    use std::time::Instant;
+
+    use systemscope_acceptance::m5::verify::{config, defective_backend, scenario};
+    use systemscope_contracts::event::Phase;
+    use systemscope_runtime::search::Bounds;
+    use systemscope_verify::runtime::RuntimeBackend;
+    use systemscope_verify::search::{Conflicts, Params, Search, Store, StoreParams, Target};
+
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let race = Race::R6;
+    let bounds = Bounds {
+        deviations: 2,
+        delay: 2,
+        shift: 8000,
+        scope: LinkSet::of(&JITTER_LINKS),
+        asynchronous: vec![m5ref::TIMER.0],
+        observer: Some((m5ref::CPU.0, Phase::Commit)),
+    };
+    let header = m5ref::build(
+        &f.firmware,
+        &f.disk,
+        &defective_config(&scripted(Script::default()), None),
+    )
+    .unwrap()
+    .trace_header();
+    let guide = Conflicts::new(bounds.clone(), &header);
+    let defect = race.defect();
+    let adapter = |script: &Script| -> RuntimeBackend {
+        defective_backend(&f, &scripted(script.clone()), defect)
+    };
+    let target = Target {
+        scenario: scenario(&f),
+        input: race.variant(&f.disk).unwrap(),
+        config: config(),
+        plan: the_plan(&f),
+        reference: record(&f, Subject(Some(race)), &Perturbation::default()),
+        adapter: &adapter,
+        guide: &guide,
+    };
+    let params = Params {
+        bounds,
+        round: 8,
+        runs: u64::MAX,
+    };
+    let mut search = Search::new(params, Script::default());
+    // A checkpoint per slice of 8,000 cycles.
+    let params = StoreParams {
+        interval: 80_000_000,
+        memory: 1 << 30,
+    };
+    let mut store = Store::default();
+    let mut round = |search: &mut Search<_>, what: &str| {
+        let (taken, folded) = (search.taken, search.folded);
+        let started = Instant::now();
+        search.round(&target, &mut store, params, 8).unwrap();
+        println!(
+            "{what}: {:?}, {} run, {} folded, {} left",
+            started.elapsed(),
+            search.taken - taken,
+            search.folded - folded,
+            search.frontier.len()
+        );
+    };
+    round(&mut search, "root");
+    round(&mut search, "best of all");
+    let wake = (m5ref::TIMER.0, 3);
+    search
+        .frontier
+        .retain(|e| e.script.shifts.len() == 1 && e.script.shifts[0].0 == wake);
+    for i in 0..4 {
+        round(&mut search, &format!("witness wake {i}"));
+    }
+    let started = Instant::now();
+    let bytes = search.to_bytes(&guide);
+    println!("state: {} bytes in {:?}", bytes.len(), started.elapsed());
+}

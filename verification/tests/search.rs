@@ -342,7 +342,7 @@ fn results_do_not_depend_on_threads_the_store_or_forks() {
     assert!(base.explored.iter().any(|e| e.class == Class::Duplicate));
     assert!(!base.coverage.is_empty());
     for store in stores {
-        for threads in [1, 3] {
+        for threads in [1, 2, 4] {
             assert_eq!(
                 searched(&Counts, p.clone(), store, threads),
                 base,
@@ -465,7 +465,7 @@ fn an_observer_runs_one_shift_per_preemption_point_and_folds_the_rest() {
         },
     ];
     for store in stores {
-        for threads in [1, 3] {
+        for threads in [1, 2, 4] {
             assert_eq!(
                 searched(&Counts, p.clone(), store, threads),
                 base,
@@ -619,9 +619,18 @@ fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
         memory: usize::MAX,
     };
     let target = target(&Counts, config());
-    // Exhausted, and with a run budget that expires mid-round.
-    for runs in [u64::MAX, 7] {
-        let p = params(mixed(2, 2), 4, runs);
+    let observed = Bounds {
+        observer: Some((0, Phase::Commit)),
+        ..mixed(2, 2)
+    };
+    // Exhausted, and with a run budget that expires mid-round, with and without the
+    // preemption points an observer keeps across rounds.
+    for (bounds, runs) in [mixed(2, 2), observed]
+        .into_iter()
+        .flat_map(|b| [(b.clone(), u64::MAX), (b, 7)])
+    {
+        let observer = bounds.observer;
+        let p = params(bounds, 4, runs);
         let base = searched(&Counts, p.clone(), NO_FORKS, 1);
         let mut search = Search::new(p, Script::default());
         while !search.done() {
@@ -635,7 +644,7 @@ fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
                 .unwrap();
         }
         assert_eq!(search, base, "{runs}");
-        if runs == u64::MAX {
+        if runs == u64::MAX && observer.is_none() {
             let digest = blake3::hash(&search.to_bytes(&Counts));
             assert_eq!(digest.to_hex().as_str(), EXPECTED_STATE);
         }
@@ -687,7 +696,7 @@ fn the_conflicts_guide_reads_forked_and_resumed_searches_as_uninterrupted_ones()
         interval: 1000,
         memory: usize::MAX,
     };
-    for threads in [1, 3] {
+    for threads in [1, 2, 4] {
         assert_eq!(
             searched(&guide, p.clone(), store, threads),
             base,
