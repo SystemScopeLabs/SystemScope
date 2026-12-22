@@ -218,6 +218,9 @@ jobs:
       # matches a fresh run.
       - name: M6.3 schedule exploration witnesses
         run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m6_witnesses
+      # M6.4: the campaign that takes minutes; m6-campaign.yml runs the others.
+      - name: M6.4 campaign smoke test
+        run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m6_campaign
       # M5.6c: the architectural coverage reports reproduce byte for byte. They are
       # reports, never gates; the campaign report is verified weekly by the nightly.
       - name: M5.6c coverage reports reproduce (m3-reference and m5-reference arch)

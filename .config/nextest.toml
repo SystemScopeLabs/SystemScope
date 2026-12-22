@@ -15,6 +15,11 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 filter = "binary(m5_minimize) & test(=search)"
 slow-timeout = { period = "300s" }
 
+# An M6 campaign searches for hours by design (m6-design §23.9); its job's timeout bounds it.
+[[profile.default.overrides]]
+filter = "binary(m6_campaign) & test(=campaign)"
+slow-timeout = { period = "600s" }
+
 # cargo-mutants runs (.github/workflows/mutants.yml): a mutant that loops is one its test
 # catches, so kill it well before cargo-mutants' own timeout calls the run inconclusive.
 [profile.mutants]

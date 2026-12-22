@@ -1,0 +1,48 @@
+# M6.4's campaigns (docs/m6-design.md §22, §23.9): one 6-hour job per subject, each
+# searching to its first finding within 6,000 runs. A required race that is not found, or
+# a finding on the unpatched scenario, fails its job.
+name: M6 campaign
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/m6-4]
+    paths: [.github/workflows/m6-campaign.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  campaign:
+    name: campaign (${{ matrix.subject }})
+    strategy:
+      fail-fast: false
+      matrix:
+        subject:
+          - unpatched
+          - counter-unlocked
+          - peterson-turn
+          - mailbox-data-first
+          - kernel-wake-lost
+          - handoff-flag-first
+          - peterson-order
+          - tie-defect
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    defaults:
+      run:
+        working-directory: systemscope
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: systemscope
+      - uses: ./systemscope/.github/actions/setup
+      - name: Search
+        env:
+          M6_SUBJECT: ${{ matrix.subject }}
+        run: >
+          /usr/bin/time -v cargo nextest run -p systemscope-acceptance --release --locked
+          --test m6_campaign --run-ignored only --no-capture
