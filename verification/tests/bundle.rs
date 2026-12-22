@@ -325,8 +325,23 @@ fn reading_a_bundle_refuses_symbolic_links() {
     std::fs::write(dir.join("real"), b"x").unwrap();
     std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
     let read = read_dir(&dir);
-    std::fs::remove_dir_all(&dir).unwrap();
     assert!(read.is_err(), "{read:?}");
+    // Nor a link as the bundle's own directory, nor a file that is not a regular one.
+    std::fs::remove_file(dir.join("link")).unwrap();
+    let root = dir.with_extension("root");
+    let _ = std::fs::remove_file(&root);
+    std::os::unix::fs::symlink(&dir, &root).unwrap();
+    let linked = read_dir(&root);
+    std::fs::remove_file(&root).unwrap();
+    assert!(linked.is_err(), "{linked:?}");
+    let socket = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
+    let read = read_dir(&dir);
+    drop(socket);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::InvalidData),
+        "{read:?}"
+    );
 }
 
 fn a_bundle() -> Bundle {

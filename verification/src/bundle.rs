@@ -897,8 +897,15 @@ pub fn write_dir(bundle: &Bundle, dir: &Path) -> io::Result<()> {
 }
 
 /// Reads every file under `dir` into a bundle, by its `/`-separated path. A symbolic
-/// link is refused rather than followed.
+/// link, `dir` itself among them, is refused rather than followed, and so is anything that
+/// is neither a directory nor a file, since reading a pipe can block forever.
 pub fn read_dir(dir: &Path) -> io::Result<Bundle> {
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a directory", dir.display()),
+        ));
+    }
     let mut bundle = Bundle::default();
     let mut pending = vec![(dir.to_path_buf(), String::new())];
     while let Some((at, prefix)) = pending.pop() {
@@ -917,8 +924,13 @@ pub fn read_dir(dir: &Path) -> io::Result<Bundle> {
             }
             if kind.is_dir() {
                 pending.push((entry.path(), format!("{path}/")));
-            } else {
+            } else if kind.is_file() {
                 bundle.entries.insert(path, std::fs::read(entry.path())?);
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{path} is not a regular file"),
+                ));
             }
         }
     }
