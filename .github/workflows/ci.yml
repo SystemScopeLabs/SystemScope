@@ -28,6 +28,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: systemscope
+      # The acceptance and rv32 steps below name their test files one by one, so a new
+      # file runs nowhere until it is listed. m5_minimize and m6_feasibility are all
+      # ignored tests.
+      - name: Every acceptance and rv32 test file is listed below
+        run: |
+          missing=0
+          for f in tests/acceptance/tests/*.rs tests/rv32/tests/*.rs; do
+            n=$(basename "$f" .rs)
+            case $n in m5_minimize | m6_feasibility) continue ;; esac
+            grep -qE -- "--test $n( |$)" .github/workflows/ci.yml || { echo "$f is not run"; missing=1; }
+          done
+          exit $missing
       - uses: ./systemscope/.github/actions/setup
       - uses: taiki-e/install-action@v2
         with:
@@ -202,6 +214,10 @@ jobs:
       # case agrees on the unmutated tree, and it names each detection.
       - name: M5.7a expectations and the source-mutant case
         run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m5_expected
+      # M6.3: the three planted defects are still found, and a forked witness still
+      # matches a fresh run.
+      - name: M6.3 schedule exploration witnesses
+        run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m6_witnesses
       # M5.6c: the architectural coverage reports reproduce byte for byte. They are
       # reports, never gates; the campaign report is verified weekly by the nightly.
       - name: M5.6c coverage reports reproduce (m3-reference and m5-reference arch)
