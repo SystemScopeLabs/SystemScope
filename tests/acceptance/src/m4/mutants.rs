@@ -5,8 +5,10 @@
 //! Every generated mutant must be detected: `Diverged` (the locator equal to the naive
 //! oracle), `AuxiliaryDivergence`, `BackendFailed`, or a crash or hang of the mutated
 //! side before the stop rule. A missed mutant must be listed in [`EQUIVALENTS`] with the
-//! reason it is equivalent, and every listed mutant must be missed.
+//! reason it is equivalent, and every listed mutant must be missed. The list matches by
+//! [`key`], so a moved line stays matched; mutants sharing a key are matched by count.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -15,8 +17,8 @@ use serde_json::Value as Json;
 use super::expected::{DETECTED, ORACLE_MISMATCH};
 use crate::m5::expected::DETECTED as M5_DETECTED;
 
-/// The equivalent mutants: blocks of `#` comment lines, the reason, followed by the
-/// mutants' names exactly as cargo-mutants prints them.
+/// The equivalent mutants: blocks of `#` comment lines, the reason, followed by one
+/// [`key`] per mutant, repeated when several mutants share it.
 pub const EQUIVALENTS: &str = "tests/verification/equivalent-mutants.txt";
 
 /// The test cargo-mutants runs for every M4 mutant: [`super::expected::judge`].
@@ -339,16 +341,25 @@ pub fn caught(log: &str) -> Fate {
     }
 }
 
+/// A mutant's name without its line and column: `file: description`.
+pub fn key(name: &str) -> String {
+    let number = |s: &str| s.parse::<u32>().is_ok();
+    match name.splitn(4, ':').collect::<Vec<_>>()[..] {
+        [file, line, column, what] if number(line) && number(column) => format!("{file}:{what}"),
+        _ => name.to_owned(),
+    }
+}
+
 /// One listed equivalent mutant and its reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Equivalent {
-    /// The mutant's name.
+    /// The mutant's [`key`].
     pub name: String,
     /// Why it is equivalent.
     pub reason: String,
 }
 
-/// Parses [`EQUIVALENTS`]: every mutant must follow a reason, and none is listed twice.
+/// Parses [`EQUIVALENTS`]: every mutant must follow a reason.
 pub fn parse_equivalents(text: &str) -> Result<Vec<Equivalent>, String> {
     let mut out: Vec<Equivalent> = Vec::new();
     let mut reason = String::new();
@@ -374,9 +385,6 @@ pub fn parse_equivalents(text: &str) -> Result<Vec<Equivalent>, String> {
         if reason.is_empty() {
             return Err(format!("line {}: {line} has no reason", i + 1));
         }
-        if out.iter().any(|e| e.name == line) {
-            return Err(format!("line {}: {line} is listed twice", i + 1));
-        }
         out.push(Equivalent {
             name: line.to_owned(),
             reason: reason.clone(),
@@ -394,26 +402,44 @@ pub fn violations(runs: &[(&Target, Vec<Mutant>)], equivalents: &[Equivalent]) -
             errors.push(format!("{}: no mutants", t.name));
         }
         for m in mutants {
-            let listed = equivalents.iter().any(|e| e.name == m.name);
-            match &m.fate {
-                Fate::OracleMismatch(why) => errors.push(format!("{}: {why}", m.name)),
-                Fate::Missed if !listed => {
-                    errors.push(format!("{}: missed, and not listed as equivalent", m.name));
-                }
-                f if listed && *f != Fate::Missed => {
-                    errors.push(format!("{}: listed as equivalent, but {f:?}", m.name));
-                }
-                _ => {}
+            if let Fate::OracleMismatch(why) = &m.fate {
+                errors.push(format!("{}: {why}", m.name));
             }
         }
-        for e in equivalents.iter().filter(|e| e.name.starts_with(t.file)) {
-            let ran = t.functions.iter().any(|f| {
-                e.name.ends_with(&format!(" in {f}")) || e.name.contains(&format!(" {f} -> "))
-            });
-            if ran && !mutants.iter().any(|m| m.name == e.name) {
+        let ran = |name: &str| {
+            name.starts_with(t.file)
+                && t.functions.iter().any(|f| {
+                    name.ends_with(&format!(" in {f}")) || name.contains(&format!(" {f} -> "))
+                })
+        };
+        let listed_here = equivalents.iter().filter(|e| ran(&e.name));
+        let mut keys: BTreeSet<String> = listed_here.map(|e| e.name.clone()).collect();
+        keys.extend(mutants.iter().map(|m| key(&m.name)));
+        for k in keys {
+            let listed = equivalents.iter().filter(|e| e.name == k).count();
+            let same: Vec<&Mutant> = mutants.iter().filter(|m| key(&m.name) == k).collect();
+            let missed: Vec<&str> = same
+                .iter()
+                .filter(|m| m.fate == Fate::Missed)
+                .map(|m| m.name.as_str())
+                .collect();
+            if missed.len() > listed {
                 errors.push(format!(
-                    "{}: listed as equivalent, but not generated",
-                    e.name
+                    "{k}: missed, and not listed as equivalent ({listed} listed, {} missed: {})",
+                    missed.len(),
+                    missed.join(", ")
+                ));
+            } else if same.len() < listed {
+                errors.push(format!("{k}: listed as equivalent, but not generated"));
+            } else if missed.len() < listed {
+                let fates: Vec<String> = same
+                    .iter()
+                    .filter(|m| m.fate != Fate::Missed)
+                    .map(|m| format!("{}: {:?}", m.name, m.fate))
+                    .collect();
+                errors.push(format!(
+                    "{k}: listed as equivalent, but {}",
+                    fates.join(", ")
                 ));
             }
         }

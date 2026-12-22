@@ -6,7 +6,7 @@ use std::fs;
 
 use systemscope_acceptance::m4::expected::{DETECTED, ORACLE_MISMATCH};
 use systemscope_acceptance::m4::mutants::{
-    EQUIVALENTS, Equivalent, Fate, Mutant, TARGETS, caught, parse_equivalents, read_outcomes,
+    EQUIVALENTS, Equivalent, Fate, Mutant, TARGETS, caught, key, parse_equivalents, read_outcomes,
     render, target, violations,
 };
 use systemscope_contracts::trace::Value;
@@ -108,9 +108,8 @@ fn equivalents_need_a_reason_each() {
             .contains("no reason")
     );
     assert!(
-        parse_equivalents("# r\nx\nx\n")
-            .unwrap_err()
-            .contains("twice")
+        parse_equivalents("# r\nx\nx\n").unwrap().len() == 2,
+        "a key is listed once per mutant"
     );
     let committed = fs::read_to_string(workspace_root().join(EQUIVALENTS)).unwrap();
     parse_equivalents(&committed).unwrap();
@@ -143,7 +142,7 @@ fn the_summary_refuses_gaps_stale_listings_and_mismatches() {
     let missed = vec![(t, vec![m(0, Fate::Missed)])];
     assert!(violations(&missed, &[])[0].contains("not listed as equivalent"));
     let listed = |n: u32| Equivalent {
-        name: m(n, Fate::Missed).name,
+        name: key(&m(n, Fate::Missed).name),
         reason: "r".to_owned(),
     };
     assert!(violations(&missed, &[listed(0)]).is_empty());
@@ -151,6 +150,17 @@ fn the_summary_refuses_gaps_stale_listings_and_mismatches() {
     let now = vec![(t, vec![m(0, detected)])];
     assert!(violations(&now, &[listed(0)])[0].contains("listed as equivalent, but"));
     assert!(violations(&missed, &[listed(0), listed(5)])[0].contains("not generated"));
+    // Mutants that differ only in position share a key, and are matched by count.
+    let at = |line: u32, fate: Fate| Mutant {
+        name: format!("{file}:{line}:9: replace M3State::sret -> u32 with 0"),
+        fate,
+    };
+    let twice = vec![(t, vec![at(7, Fate::Missed), at(8, Fate::Missed)])];
+    assert!(violations(&twice, &[listed(0)])[0].contains("1 listed, 2 missed"));
+    assert!(violations(&twice, &[listed(0), listed(0)]).is_empty());
+    let one = vec![(t, vec![at(7, Fate::Missed), at(8, Fate::Unviable)])];
+    assert!(violations(&one, &[listed(0)]).is_empty());
+    assert!(violations(&one, &[listed(0), listed(0)])[0].contains("listed as equivalent, but"));
     // A listing for a target that did not run is not judged.
     let other = target("alu").unwrap();
     assert!(violations(&[(other, vec![m(0, Fate::Unviable)])], &[listed(5)]).is_empty());
