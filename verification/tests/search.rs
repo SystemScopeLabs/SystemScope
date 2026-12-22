@@ -5,17 +5,29 @@ mod common;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{config, counters, id, pair_backend, pair_scenario, profile, scenario};
 use std::collections::BTreeMap;
 use systemscope_contracts::canonical::{DecodeError, Decoder, Encoder};
-use systemscope_contracts::event::Phase;
+use systemscope_contracts::component::{
+    Component, Delivered, InitContext, PortId, PortSpec, Role, SimContext,
+};
+use systemscope_contracts::error::SimError;
+use systemscope_contracts::event::{Phase, ScheduleWhen};
+use systemscope_contracts::protocol::mem::{self, MemMsg, TxnId};
+use systemscope_contracts::snapshot::{RestoreError, SnapshotReader, SnapshotWriter};
+use systemscope_contracts::time::{ClockDomainId, Frequency, Rounding, SimulationClock, Tick};
+use systemscope_contracts::topology::LinkLatency;
 use systemscope_contracts::trace::TraceRecord;
 use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::orders::{Order, OrderReader, Reach, Source};
+use systemscope_runtime::runtime::{Runtime, SessionConfig};
 use systemscope_runtime::script::{EventId, Origin, Script};
 use systemscope_runtime::search::{Bounds, Child, PreemptionPoint, children};
+use systemscope_runtime::topology::TopologyBuilder;
 use systemscope_verify::backend::{Backend, Side, run};
 use systemscope_verify::case::Scenario;
 use systemscope_verify::case::{BackendRunConfig, InputVariant};
@@ -312,7 +324,9 @@ fn searched<G: Guide>(guide: &G, p: Params, store: StoreParams, threads: usize) 
     let mut s = Store::default();
     let mut kept = 0;
     while !search.done() {
+        let taken = search.taken;
         search.round(&target, &mut s, store, threads).unwrap();
+        assert!(search.taken - taken <= search.params.round as u64);
         assert!(s.bytes() <= store.memory, "{}", s.bytes());
         kept += s.kept().count();
     }
@@ -563,6 +577,17 @@ fn checkpoints_sit_at_the_first_boundary_of_each_interval() {
     let target = target(&Unguided, config());
     let mut search = Search::new(params(mixed(2, 2), 4, u64::MAX), Script::default());
     let mut s = Store::default();
+    // After the root's run: every boundary from the latest before its first child's
+    // branch point on, which its cursor may yet fork from.
+    search.round(&target, &mut s, store, 2).unwrap();
+    assert!(s.bytes() > 0);
+    let (_, rec) = stepped(&Script::default());
+    let kids = children(&Script::default(), None, &rec, &search.params.bounds).unwrap();
+    let all = boundaries(&Script::default(), 1000);
+    let from = all.range(..kids[0].branch.at).next_back().copied();
+    let expected: BTreeSet<u64> = all.range(from.unwrap_or(0)..).copied().collect();
+    assert!(expected.len() > 1);
+    assert_eq!(s.kept().map(|k| k.1).collect::<BTreeSet<_>>(), expected);
     let mut kept = 0;
     while !search.done() {
         search.round(&target, &mut s, store, 2).unwrap();
@@ -848,6 +873,7 @@ fn takes_what_a_full_list_would<G: Guide<Item = (u32, u64)>>(guide: &G, p: Param
     let mut search = Search::new(p, Script::default());
     // Whether some round leaves both listed children and ones to derive.
     let mut both = false;
+    let mut all = 0;
     while !search.done() {
         let merged = search.explored.len();
         search
@@ -859,6 +885,16 @@ fn takes_what_a_full_list_would<G: Guide<Item = (u32, u64)>>(guide: &G, p: Param
             }
         }
         both |= !search.frontier.is_empty() && search.waiting() > search.frontier.len();
+        // Every child of every run is taken or waiting.
+        for e in &search.explored[merged..] {
+            if e.class != Class::Duplicate {
+                let (_, rec) = stepped(&e.script);
+                all += children(&e.script, e.branch, &rec, &search.params.bounds)
+                    .unwrap()
+                    .len();
+            }
+        }
+        assert_eq!(search.waiting(), all + 1 - search.explored.len());
         let bytes = search.to_bytes(guide);
         assert_eq!(Search::from_bytes(guide, &bytes).as_ref(), Ok(&search));
     }
@@ -927,6 +963,10 @@ fn a_state_no_search_reaches_is_refused() {
         s.explored[1].branch = None
     });
     refused("scripts taken but not explored", &|s| s.taken += 1);
+    refused("a preemption point's parent not explored", &|s| {
+        let branch = s.explored[1].branch.unwrap();
+        s.points.insert((s.explored.len(), branch, None));
+    });
     refused("a branch point of no kind", &|s| {
         s.frontier[0].branch.as_mut().unwrap().kind = 2;
     });
@@ -964,4 +1004,259 @@ fn a_state_no_search_reaches_is_refused() {
     let mut other = bytes.clone();
     other[4] ^= 1;
     assert!(Search::from_bytes(&Counts, &other).is_err());
+}
+
+#[test]
+fn over_the_budget_the_checkpoint_farthest_from_its_branch_point_goes_first() {
+    let target = target(&Shifts { lasting: true }, config());
+    let p = params(mixed(2, 2), 4, u64::MAX);
+    let round = |memory| {
+        let store = StoreParams {
+            interval: 1000,
+            memory,
+        };
+        let (mut search, mut s) = (Search::new(p.clone(), Script::default()), Store::default());
+        search.round(&target, &mut s, store, 1).unwrap();
+        (search, s.kept().collect::<BTreeSet<_>>(), s.bytes())
+    };
+    let (search, all, bytes) = round(usize::MAX);
+    assert!(!search.frontier.is_empty() && !search.cursors.is_empty());
+    // §9.9's distances, from the state: the listed children's branch points, and the
+    // root's cursor's next child's.
+    let (_, rec) = stepped(&Script::default());
+    let kids = children(&Script::default(), None, &rec, &p.bounds).unwrap();
+    let next = kids[search.cursors[0].next].branch.at;
+    let latest = |at: u64| all.iter().filter(|k| k.1 < at).map(|k| k.1).max();
+    let distance = |key: u64| {
+        let listed = search.frontier.iter().filter_map(|e| {
+            let at = e.branch?.at;
+            (latest(at) == Some(key)).then(|| at - key)
+        });
+        let cursor = (key >= latest(next).unwrap_or(0)).then(|| key.abs_diff(next));
+        listed.chain(cursor).min().unwrap()
+    };
+    let mut order: Vec<_> = all.iter().copied().collect();
+    order.sort_by_key(|k| (Reverse(distance(k.1)), *k));
+    assert!(order.len() > 2);
+    // A byte less than what is kept drops the next checkpoint, down to nothing kept.
+    let (mut expected, mut bytes) = (all, bytes);
+    for gone in order {
+        let (_, kept, under) = round(bytes - 1);
+        expected.remove(&gone);
+        assert_eq!(kept, expected);
+        assert!(under < bytes);
+        bytes = under;
+    }
+    // The run's observations went with its last checkpoint.
+    assert_eq!(bytes, 0);
+
+    // With several runs' checkpoints, a run's observations going with its last one still
+    // counts: a byte less drops one checkpoint, never more.
+    let second = |memory| {
+        let store = |memory| StoreParams {
+            interval: 1000,
+            memory,
+        };
+        let (mut search, mut s) = (Search::new(p.clone(), Script::default()), Store::default());
+        search.round(&target, &mut s, store(usize::MAX), 1).unwrap();
+        search.round(&target, &mut s, store(memory), 1).unwrap();
+        (s.kept().collect::<BTreeSet<_>>(), s.bytes())
+    };
+    let (mut kept, mut bytes) = second(usize::MAX);
+    assert!(kept.iter().map(|k| k.0).collect::<BTreeSet<_>>().len() > 1);
+    while !kept.is_empty() {
+        let (fewer, under) = second(bytes - 1);
+        assert_eq!(fewer.len() + 1, kept.len());
+        (kept, bytes) = (fewer, under);
+    }
+}
+
+/// `Counts`, counting the states its readers take up: one a fork.
+#[derive(Default)]
+struct Loads(Arc<AtomicUsize>);
+
+struct LoadsReader(CountReader, Arc<AtomicUsize>);
+
+impl Guide for Loads {
+    type Item = (u32, u64);
+    fn traced(&self) -> bool {
+        true
+    }
+    fn reader(&self) -> Box<dyn Reader<(u32, u64)>> {
+        Box::new(LoadsReader(CountReader::default(), Arc::clone(&self.0)))
+    }
+    fn weight(&self, item: &(u32, u64)) -> u64 {
+        Counts.weight(item)
+    }
+    fn encode(&self, item: &(u32, u64), e: &mut Encoder) {
+        Counts.encode(item, e);
+    }
+    fn decode(&self, d: &mut Decoder<'_>) -> Result<(u32, u64), DecodeError> {
+        Counts.decode(d)
+    }
+    fn candidates(
+        &self,
+        children: &mut dyn Iterator<Item = Child>,
+        parent: &Choices,
+    ) -> Result<Vec<Vec<(u32, u64)>>, String> {
+        Counts.candidates(children, parent)
+    }
+}
+
+impl Reader<(u32, u64)> for LoadsReader {
+    fn read(
+        &mut self,
+        step: &Step,
+        origins: &[(u64, Origin)],
+        records: &[TraceRecord],
+        covered: &mut BTreeSet<(u32, u64)>,
+    ) -> Result<(), String> {
+        self.0.read(step, origins, records, covered)
+    }
+    fn save(&self) -> Vec<u8> {
+        self.0.save()
+    }
+    fn load(&mut self, state: &[u8]) -> Result<(), String> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.load(state)
+    }
+}
+
+#[test]
+fn children_fork_from_the_store_and_a_parent_runs_again_only_when_it_lacks_them() {
+    let guide = Loads::default();
+    let store = StoreParams {
+        interval: 1000,
+        memory: usize::MAX,
+    };
+    searched(&guide, params(mixed(2, 2), 4, u64::MAX), store, 1);
+    assert!(guide.0.load(Ordering::Relaxed) > 0);
+
+    let started = AtomicUsize::new(0);
+    let counting = |script: &Script| {
+        started.fetch_add(1, Ordering::Relaxed);
+        adapter(script)
+    };
+    let target = Target {
+        adapter: &counting,
+        ..target(&Unguided, config())
+    };
+    // One script a round, from the root's cursor: its children are at hand, or the root
+    // runs again.
+    for (keeps, runs) in [(true, 1), (false, 2)] {
+        let mut search = Search::new(params(picks(2), 1, 4), Script::default());
+        let mut s = Store::default();
+        search.round(&target, &mut s, NO_FORKS, 1).unwrap();
+        while !search.done() {
+            if !keeps {
+                s = Store::default();
+            }
+            let before = started.load(Ordering::Relaxed);
+            search.round(&target, &mut s, NO_FORKS, 1).unwrap();
+            assert_eq!(started.load(Ordering::Relaxed) - before, runs);
+        }
+    }
+}
+
+#[test]
+fn the_guides_defaults_and_the_conflicts_candidates() {
+    assert!(Unguided.reader().load(&[]).is_ok());
+    assert!(Unguided.reader().load(&[0]).is_err());
+    let order = Order {
+        component: 0,
+        first: Source::Wake,
+        second: Source::Wake,
+    };
+    assert_eq!(conflicts(&mixed(2, 2)).weight(&order), 1);
+    // Delaying one sender's message moves it past the other's.
+    let bounds = Bounds {
+        delay: 2,
+        scope: LinkSet(u128::MAX),
+        ..picks(1)
+    };
+    let mut rt = senders();
+    rt.init().unwrap();
+    let mut rec = Choices::after_init(&rt);
+    while rec.step(&mut rt).unwrap().is_some() {}
+    rec.stop(&rt).unwrap();
+    let header = rt.trace_header();
+    let guide = Conflicts::new(bounds.clone(), &header);
+    let reach = Reach::new(bounds.clone(), header.clock_domains, header.links);
+    let kids = children(&Script::default(), None, &rec, &bounds).unwrap();
+    let expected: Vec<Vec<Order>> = kids
+        .iter()
+        .map(|c| reach.candidates(c, &rec).unwrap())
+        .collect();
+    assert!(expected.iter().any(|c| !c.is_empty()), "{expected:?}");
+    let offered = guide.candidates(&mut kids.into_iter(), &rec);
+    assert_eq!(offered, Ok(expected));
+}
+
+/// Two senders, each sending one message to one sink over its own link a cycle long, the
+/// second a cycle after the first.
+struct Node {
+    /// The cycle it sends at; none for the sink.
+    sends: Option<u64>,
+}
+
+impl Component for Node {
+    fn type_name(&self) -> &'static str {
+        "test.node"
+    }
+    fn ports(&self) -> Vec<PortSpec> {
+        let port = |name, role| PortSpec {
+            name,
+            protocol: mem::PROTOCOL,
+            role,
+        };
+        match self.sends {
+            Some(_) => vec![port("out", Role::Initiator)],
+            None => vec![port("a", Role::Target), port("b", Role::Target)],
+        }
+    }
+    fn init(&mut self, ctx: &mut dyn InitContext) -> Result<(), SimError> {
+        let Some(k) = self.sends else { return Ok(()) };
+        let when = ScheduleWhen::Cycles {
+            domain: ClockDomainId(0),
+            k,
+        };
+        ctx.wake_self(when, Phase::Request, 0)
+    }
+    fn handle_event(&mut self, ev: &Delivered, ctx: &mut dyn SimContext) -> Result<(), SimError> {
+        if let Delivered::Wake { .. } = ev {
+            let msg = MemMsg::ReadReq {
+                txn: TxnId(0),
+                addr: 0,
+                len: 4,
+            };
+            ctx.send(PortId(0), msg.into(), ScheduleWhen::Now, Phase::Request)?;
+        }
+        Ok(())
+    }
+    fn snapshot_schema_version(&self) -> u32 {
+        0
+    }
+    fn snapshot(&self, _: &mut SnapshotWriter) {}
+    fn restore(&mut self, _: &mut SnapshotReader<'_>, _: u32) -> Result<(), RestoreError> {
+        Ok(())
+    }
+}
+
+fn senders() -> Runtime {
+    let mut t = TopologyBuilder::new(SimulationClock::default());
+    let gigahertz = Frequency::from_hz(1_000_000_000).unwrap();
+    t.add_clock(gigahertz, Tick::ZERO, Rounding::Floor).unwrap();
+    let mut add = |name: &str, sends| t.add_component(name.to_owned(), Box::new(Node { sends }));
+    let (a, b, sink) = (add("a", Some(1)), add("b", Some(2)), add("sink", None));
+    let cycle = Some(LinkLatency::Cycles {
+        domain: ClockDomainId(0),
+        k: 1,
+    });
+    t.connect((a, "out"), (sink, "a"), cycle);
+    t.connect((b, "out"), (sink, "b"), cycle);
+    t.elaborate(SessionConfig {
+        script: Some(Script::default()),
+        ..SessionConfig::default()
+    })
+    .unwrap()
 }

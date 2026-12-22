@@ -1254,7 +1254,7 @@ fn run_one<G: Guide>(
     let children = Children::new(&entry.script, entry.branch, &rec, bounds)
         .map_err(|_| EngineError::Internal("an unscripted run".to_owned()))?;
     let mut offered = Vec::new();
-    if offer && !children.is_empty() {
+    if offer {
         let items = target
             .guide
             .candidates(&mut children.iter(), &rec)

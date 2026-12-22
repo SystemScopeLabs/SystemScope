@@ -27,7 +27,7 @@ use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::orders::{Order as Pair, OrderReader, Reach, Source};
 use systemscope_runtime::runtime::{Dispatched, Runtime, SessionConfig};
 use systemscope_runtime::script::{EventId, Script};
-use systemscope_runtime::search::{Bounds, Child, PreemptionPoint, children};
+use systemscope_runtime::search::{Bounds, Child, Children, PreemptionPoint, children};
 use systemscope_runtime::topology::TopologyBuilder;
 
 /// Ticks per cycle of the only clock (1 GHz on the default 1 ps tick, at phase 0).
@@ -1153,4 +1153,67 @@ fn preemption_points(topology: &Topology, observer: (u32, Phase), link: u32) {
     }
     assert!(points.len() > 1, "{points:?}");
     assert!(points.values().any(|s| s.len() > 1), "{points:?}");
+}
+
+#[test]
+fn an_orders_bytes_decode_to_it() {
+    for first in [Source::Wake, Source::Link { link: 3, dir: 1 }] {
+        let order = Pair {
+            component: 7,
+            first,
+            second: Source::Wake,
+        };
+        let mut e = systemscope_contracts::canonical::Encoder::new();
+        order.encode(&mut e);
+        let bytes = e.into_bytes();
+        let mut d = Decoder::new(&bytes);
+        assert_eq!(Pair::decode(&mut d), Ok(order));
+        d.finish().unwrap();
+    }
+}
+
+#[test]
+fn a_forked_parents_recording_offers_the_passes_of_the_whole_one() {
+    let topology = crossing();
+    let bounds = Bounds {
+        deviations: 1,
+        delay: 2,
+        shift: 1,
+        scope: LinkSet(u128::MAX),
+        asynchronous: (0..8).collect(),
+        observer: None,
+    };
+    let header = platform(&topology, &Script::default()).trace_header();
+    let reach = Reach::new(bounds.clone(), header.clock_domains, header.links);
+    let (rec, _) = record(&topology, &Script::default());
+    let kids = children(&Script::default(), None, &rec, &bounds).unwrap();
+    assert!(!kids.is_empty());
+    let none = Bounds {
+        deviations: 0,
+        ..bounds.clone()
+    };
+    let empty = Children::new(&Script::default(), None, &rec, &none).unwrap();
+    assert!(empty.is_empty());
+    assert!(
+        !Children::new(&Script::default(), None, &rec, &bounds)
+            .unwrap()
+            .is_empty()
+    );
+    let mut checked = 0;
+    for child in &kids {
+        let whole = reach.passes(child, &rec).unwrap();
+        // As recorded from a checkpoint before the child's branch point.
+        let from = usize::try_from(child.branch.at.saturating_sub(1)).unwrap();
+        let mut part = rec.clone();
+        part.steps.drain(..from);
+        part.start = from as u64;
+        assert_eq!(
+            reach.passes(child, &part).unwrap(),
+            whole,
+            "{:?}",
+            child.script
+        );
+        checked += usize::from(from > 0 && !whole.is_empty());
+    }
+    assert!(checked > 0);
 }

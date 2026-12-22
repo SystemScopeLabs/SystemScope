@@ -3,13 +3,17 @@
 
 mod common;
 
-use common::{config, pair_backend, pair_scenario, profile};
+use common::{
+    CounterProjection, config, counter_patch, counters, id, pair_backend, pair_scenario, patch_n,
+    profile, scenario,
+};
 use systemscope_runtime::choice::Recording;
 use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::script::Script;
 use systemscope_runtime::search::{Bounds, children};
 use systemscope_verify::backend::Backend;
 use systemscope_verify::case::InputVariant;
+use systemscope_verify::case::Scenario;
 use systemscope_verify::checkpoint::Checkpoint;
 use systemscope_verify::error::EngineError;
 use systemscope_verify::observation::Observation;
@@ -137,4 +141,59 @@ fn a_fork_refuses_other_streams_and_a_script_that_is_no_extension() {
         b.step_recorded(&mut Recording::default()),
         Err(EngineError::Internal(_))
     ));
+}
+
+#[test]
+fn a_fork_applies_a_state_patch_only_if_it_is_still_ahead() {
+    // The patch is due after 5 events.
+    let patch = patch_n(5, 3, 9);
+    // Two counters, the first patched.
+    let backend = || {
+        RuntimeBackend::new(
+            id(),
+            Box::new(|_, _| Ok(counters(2, Script::default()))),
+            Box::new(|| Box::new(CounterProjection::default())),
+        )
+        .with_patch(Box::new(counter_patch))
+    };
+    let scenario = Scenario {
+        platform: "pair".to_owned(),
+        topology_hash: counters(2, Script::default()).topology_hash(),
+        ..scenario()
+    };
+    let finish = |b: &mut RuntimeBackend| {
+        for _ in 0..100 {
+            if b.finished() == Some(true) {
+                break;
+            }
+            b.step_event().unwrap();
+        }
+        assert_eq!(b.finished(), Some(true));
+        profile()
+            .streams()
+            .map(|s| b.emitted(&s.stream).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut whole = backend();
+    whole
+        .start(&scenario, &patch, &config(), &profile())
+        .unwrap();
+    let mut checkpoints = Vec::new();
+    while checkpoints.len() < 9 && whole.finished() != Some(true) {
+        checkpoints.push(whole.checkpoint().unwrap());
+        whole.step_event().unwrap();
+    }
+    // Forks before, at, and past the patch.
+    assert!(checkpoints.len() > 7, "{}", checkpoints.len());
+    let streams = finish(&mut whole);
+    for from in [2, 5, 7] {
+        let from = &checkpoints[from];
+        let mut b = backend();
+        b.fork(&scenario, &patch, &config(), &profile(), from)
+            .unwrap();
+        for (i, (s, rest)) in profile().streams().zip(finish(&mut b)).enumerate() {
+            let covered = usize::try_from(from.mark(&s.stream).unwrap().covered).unwrap();
+            assert_eq!(rest, streams[i][covered..], "{}", from.event_index);
+        }
+    }
 }

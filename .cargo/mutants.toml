@@ -9,9 +9,26 @@ test_tool = "nextest"
 exclude_globs = ["tests/acceptance/**", "xtask/**", "tests/rv32/**"]
 # Mutants that are equivalent to the code, each by name so a moved line stays matched.
 exclude_re = [
-    # An event's delayed and shifted keys carry its own sequence, so none equals a later
+    # An event's delayed and shifted keys carry its own sequence, so none equals another
     # event's key.
-    'replace > with >= in OrderReader::read$',
+    'replace (> with >=|< with <=) in OrderReader::read$',
+    # A moved event that keeps its key passes nothing, whichever way it is said to move.
+    "replace > with >= in Index<'_>::passes$",
+    # A shift by 0 adds or takes 0 cycles.
+    'replace > with >= in Origin::shifted$',
+    # The guides' defaults: trace records nobody reads cost only time, an empty list, or one
+    # for the first child alone, is no candidate, and no state is an empty one.
+    'replace Guide::traced -> bool with true$',
+    'replace Guide::candidates -> .* with Ok\(vec!\[(vec!\[\])?\]\)$',
+    # A fork at the patch's event index already holds it, and no later dispatch reaches
+    # that index again, so whether it still counts as pending changes nothing.
+    'replace > with >= in RuntimeBackend::fork$',
+    'replace Reader::save -> Vec<u8> with vec!\[\]$',
+    # A cursor's next sibling is never a listed one.
+    'replace < with <= in Search<I>::waiting$',
+    # A listed entry's place never equals a derived one's, and a round that has its scripts
+    # takes no more turns. A cursor kept with no child left fails the state's decoding.
+    'replace < with <= in Search<I>::round$',
     # `|` to `^` is equivalent wherever the operands share no set bits, which is how
     # immediates, CSR images, and page-table entries are assembled; all 48 such survivors
     # in the first full run were of that kind. `|` to `&` still runs.
