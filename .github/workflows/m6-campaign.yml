@@ -40,6 +40,9 @@ jobs:
         with:
           path: systemscope
       - uses: ./systemscope/.github/actions/setup
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Search
         env:
           M6_SUBJECT: ${{ matrix.subject }}
