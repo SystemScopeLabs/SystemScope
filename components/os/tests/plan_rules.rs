@@ -51,6 +51,15 @@ fn a_segment_has_no_hole() {
 }
 
 #[test]
+fn a_gap_between_segments_is_valid() {
+    let mut p = plan();
+    for page in &mut p.images[0].image.segments.last_mut().unwrap().pages {
+        page.va += 0x1000;
+    }
+    assert_eq!(image_rule(&p), None);
+}
+
+#[test]
 fn a_leaf_is_readable_or_executable_and_never_writable_without_readable() {
     for bits in 0..8u8 {
         let perms = Perms {
