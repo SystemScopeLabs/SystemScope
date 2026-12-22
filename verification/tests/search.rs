@@ -20,6 +20,7 @@ use systemscope_verify::backend::{Backend, Side, run};
 use systemscope_verify::case::Scenario;
 use systemscope_verify::case::{BackendRunConfig, InputVariant};
 use systemscope_verify::compare::{StreamResult, Verdict, compare_recordings};
+use systemscope_verify::error::EngineError;
 use systemscope_verify::profile::{Plan, plan};
 use systemscope_verify::runtime::RuntimeBackend;
 use systemscope_verify::search::{
@@ -223,11 +224,11 @@ impl Guide for Counts {
     }
     fn candidates(
         &self,
-        children: &[Child],
+        children: &mut dyn Iterator<Item = Child>,
         parent: &Choices,
     ) -> Result<Vec<Vec<(u32, u64)>>, String> {
-        let offered = |child| {
-            moved(child)
+        let offered = |child: Child| {
+            moved(&child)
                 .into_iter()
                 .filter(|&id| parent.steps.iter().any(|s| s.event.id == Some(id)))
                 .flat_map(|id| match id {
@@ -239,7 +240,7 @@ impl Guide for Counts {
                 })
                 .collect()
         };
-        Ok(children.iter().map(offered).collect())
+        Ok(children.map(offered).collect())
     }
 }
 
@@ -330,10 +331,11 @@ fn results_do_not_depend_on_threads_the_store_or_forks() {
             interval: 3000,
             memory: usize::MAX,
         },
-        // Room for about two checkpoints: eviction decides which forks happen.
+        // Room for a run's observations and a few checkpoints: eviction decides which forks
+        // happen.
         StoreParams {
             interval: 1000,
-            memory: 2 * 400,
+            memory: 3000,
         },
     ];
     let p = params(mixed(2, 2), 4, u64::MAX);
@@ -356,7 +358,7 @@ fn results_do_not_depend_on_threads_the_store_or_forks() {
     let mut ranked: Vec<_> = root
         .frontier
         .iter()
-        .map(|e| (Reverse(root.score(&Counts, e)), e.branch, e.script.clone()))
+        .map(|e| (Reverse(root.score(&Counts, e)), e.sibling, e.script.clone()))
         .collect();
     ranked.sort_by_key(|a| (a.0, a.1));
     assert!(ranked[0].0 != ranked[ranked.len() - 1].0);
@@ -461,7 +463,7 @@ fn an_observer_runs_one_shift_per_preemption_point_and_folds_the_rest() {
         },
         StoreParams {
             interval: 1000,
-            memory: 2 * 400,
+            memory: 3000,
         },
     ];
     for store in stores {
@@ -578,7 +580,7 @@ fn the_run_budget_is_checked_between_rounds() {
     assert!(search.done() && !search.exhausted());
     assert_eq!(search.explored.len(), 7);
     // The root's 12 children, less the 6 run, and the children of those 6.
-    assert_eq!(search.frontier.len(), 12 - 6 + (6..12).sum::<usize>());
+    assert_eq!(search.waiting(), 12 - 6 + (6..12).sum::<usize>());
 }
 
 #[test]
@@ -610,7 +612,7 @@ fn a_run_past_the_event_limit_is_truncated_and_extended_where_it_ran() {
 
 /// The state's canonical bytes after the whole `mixed(2, 2)` search under `Counts`, a
 /// committed expectation: the same on every host.
-const EXPECTED_STATE: &str = "1bffd1dadd79322e94da8c697a4c165e946c9718f4a7143f400f4cbe1b72bdda";
+const EXPECTED_STATE: &str = "72ce3b86a9f3a100a62d367a0824a6f67003c64c253565fde1169da9ccdb64d4";
 
 #[test]
 fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
@@ -716,6 +718,164 @@ fn the_conflicts_guide_reads_forked_and_resumed_searches_as_uninterrupted_ones()
     assert_eq!(search, base);
 }
 
+/// A script of [`listed_in_full`]'s frontier.
+struct Listed {
+    script: Script,
+    last: Option<BranchPoint>,
+    parent: Option<usize>,
+    sibling: usize,
+    candidates: Vec<(u32, u64)>,
+}
+
+/// `Counts` without candidates for picks: a parent's picks are derived and its shifts
+/// listed, so the two interleave by sibling once the shifts' items are covered. With
+/// `lasting`, each shift also offers an item no run covers, weighing 1 to 3 by its branch
+/// point, so shifts of every depth run before any pick, some deeper ones first.
+struct Shifts {
+    lasting: bool,
+}
+
+impl Guide for Shifts {
+    type Item = (u32, u64);
+    fn traced(&self) -> bool {
+        true
+    }
+    fn reader(&self) -> Box<dyn Reader<(u32, u64)>> {
+        Counts.reader()
+    }
+    fn weight(&self, item: &(u32, u64)) -> u64 {
+        Counts.weight(item)
+    }
+    fn encode(&self, item: &(u32, u64), e: &mut Encoder) {
+        Counts.encode(item, e);
+    }
+    fn decode(&self, d: &mut Decoder<'_>) -> Result<(u32, u64), DecodeError> {
+        Counts.decode(d)
+    }
+    fn candidates(
+        &self,
+        children: &mut dyn Iterator<Item = Child>,
+        parent: &Choices,
+    ) -> Result<Vec<Vec<(u32, u64)>>, String> {
+        let mut points = Vec::new();
+        let mut children = children.inspect(|c| points.push(c.branch));
+        let mut offered = Counts.candidates(&mut children, parent)?;
+        for (items, point) in offered.iter_mut().zip(points) {
+            if point.kind == 0 {
+                items.clear();
+            } else if self.lasting {
+                items.push((2, 1 + point.at % 3));
+            }
+        }
+        Ok(offered)
+    }
+}
+
+/// The scripts a search within `bounds` under `guide`, which reads runs as `Counts`,
+/// takes, in order, by a driver that lists every child and sorts the whole list each
+/// round (§9.9's order, without its cursors).
+fn listed_in_full<G: Guide<Item = (u32, u64)>>(
+    guide: &G,
+    bounds: &Bounds,
+    round: usize,
+    runs: usize,
+) -> Vec<Script> {
+    let mut list = vec![Listed {
+        script: Script::default(),
+        last: None,
+        parent: None,
+        sibling: 0,
+        candidates: Vec::new(),
+    }];
+    let mut coverage = BTreeSet::new();
+    let mut ran = Vec::new();
+    while !list.is_empty() && ran.len() < runs {
+        list.sort_by_cached_key(|e| {
+            let fresh = e.candidates.iter().filter(|c| !coverage.contains(*c));
+            let score: u64 = fresh.map(|c| guide.weight(c)).sum();
+            (Reverse(score), e.script.deviations(), e.parent, e.sibling)
+        });
+        let taken: Vec<Listed> = list.drain(..round.min(list.len())).collect();
+        for entry in taken {
+            let parent = Some(ran.len());
+            ran.push(entry.script.clone());
+            let mut b = adapter(&entry.script);
+            b.start(&pair_scenario(), &InputVariant::None, &config(), &profile())
+                .unwrap();
+            b.capture().unwrap();
+            let duplicate = |b: &RuntimeBackend| {
+                let flagged = b.runtime().unwrap().script().unwrap().duplicates();
+                entry.last.is_some_and(|l| flagged.contains(&l.id))
+            };
+            let mut rec = Choices::after_init(b.runtime().unwrap());
+            let mut reader = CountReader::default();
+            let mut covered = BTreeSet::new();
+            while !duplicate(&b) && !b.finished().unwrap() {
+                b.step_recorded(&mut rec).unwrap();
+                let step = rec.steps.last().unwrap();
+                reader.read(step, &[], &b.captured(), &mut covered).unwrap();
+            }
+            if duplicate(&b) {
+                continue;
+            }
+            rec.stop(b.runtime().unwrap()).unwrap();
+            coverage.extend(covered);
+            let kids = children(&entry.script, entry.last, &rec, bounds).unwrap();
+            let offered = guide.candidates(&mut kids.clone().into_iter(), &rec);
+            for (sibling, (child, candidates)) in kids.into_iter().zip(offered.unwrap()).enumerate()
+            {
+                list.push(Listed {
+                    script: child.script,
+                    last: Some(child.branch),
+                    parent,
+                    sibling,
+                    candidates,
+                });
+            }
+        }
+    }
+    ran
+}
+
+/// Steps a search of `p` under `guide` against [`listed_in_full`], checking that each
+/// round lists only children with a score.
+fn takes_what_a_full_list_would<G: Guide<Item = (u32, u64)>>(guide: &G, p: Params) {
+    let target = target(guide, config());
+    let expected = listed_in_full(guide, &p.bounds, p.round, p.runs as usize);
+    let mut search = Search::new(p, Script::default());
+    // Whether some round leaves both listed children and ones to derive.
+    let mut both = false;
+    while !search.done() {
+        let merged = search.explored.len();
+        search
+            .round(&target, &mut Store::default(), NO_FORKS, 2)
+            .unwrap();
+        for e in &search.frontier {
+            if e.parent.is_some_and(|p| p >= merged) {
+                assert!(search.score(guide, e) > 0, "{e:?}");
+            }
+        }
+        both |= !search.frontier.is_empty() && search.waiting() > search.frontier.len();
+        let bytes = search.to_bytes(guide);
+        assert_eq!(Search::from_bytes(guide, &bytes).as_ref(), Ok(&search));
+    }
+    assert!(both);
+    assert_eq!(order(&search), expected);
+}
+
+#[test]
+fn the_cursors_take_the_scripts_a_full_list_would_in_its_order() {
+    for round in [4, 7] {
+        takes_what_a_full_list_would(&Counts, params(mixed(2, 2), round, u64::MAX));
+        let shifts = Shifts { lasting: false };
+        takes_what_a_full_list_would(&shifts, params(mixed(2, 2), round, u64::MAX));
+    }
+    takes_what_a_full_list_would(&Counts, params(mixed(2, 2), 1, 60));
+    // Three deep, cursors of two depths wait at once, a deeper one's parent run first.
+    let lasting = Shifts { lasting: true };
+    takes_what_a_full_list_would(&lasting, params(mixed(3, 1), 3, u64::MAX));
+}
+
 type CountSearch = Search<(u32, u64)>;
 
 #[test]
@@ -767,6 +927,37 @@ fn a_state_no_search_reaches_is_refused() {
     refused("a branch point of no kind", &|s| {
         s.frontier[0].branch.as_mut().unwrap().kind = 2;
     });
+    assert!(!search.cursors.is_empty() && !search.cursors[0].listed.is_empty());
+    refused("a cursor's parent not explored", &|s| {
+        s.cursors[0].parent = s.explored.len();
+    });
+    refused("cursors out of order", &|s| {
+        let c = s.cursors[0].clone();
+        s.cursors.push(c);
+    });
+    refused("a cursor with no child left", &|s| {
+        s.cursors[0].next = s.cursors[0].len;
+    });
+    refused("a cursor at a listed sibling", &|s| {
+        s.cursors[0].next = s.cursors[0].listed[0];
+    });
+    refused("a listed sibling twice", &|s| {
+        let i = s.cursors[0].listed[0];
+        s.cursors[0].listed.insert(0, i);
+    });
+    refused("a listed sibling past the children", &|s| {
+        let len = s.cursors[0].len;
+        s.cursors[0].listed.push(len);
+    });
+    // A cursor whose parent has another number of children fails its round.
+    let mut wrong = search.clone();
+    wrong.cursors[0].len += 1;
+    wrong.frontier.clear();
+    let target = target(&Counts, config());
+    assert!(matches!(
+        wrong.round(&target, &mut Store::default(), NO_FORKS, 1),
+        Err(EngineError::Internal(_))
+    ));
     let mut other = bytes.clone();
     other[4] ^= 1;
     assert!(Search::from_bytes(&Counts, &other).is_err());

@@ -954,11 +954,9 @@ fn measure_r6s_preemption_classes() {
     reason = "a measurement reads wall-clock time around the root's run"
 )]
 fn measure_where_the_frontier_ranks_r6_and_r7() {
-    use std::cmp::Reverse;
-    use std::collections::BTreeMap;
     use std::time::Instant;
     use systemscope_acceptance::m5::verify::{config, defective_backend, scenario};
-    use systemscope_runtime::search::Bounds;
+    use systemscope_runtime::search::{Bounds, Children};
     use systemscope_verify::runtime::RuntimeBackend;
     use systemscope_verify::search::{Conflicts, Params, Search, Store, StoreParams, Target};
 
@@ -1013,63 +1011,40 @@ fn measure_where_the_frontier_ranks_r6_and_r7() {
             .round(&target, &mut Store::default(), store, 1)
             .unwrap();
         let took = started.elapsed();
-        let mut ranked: Vec<_> = search
-            .frontier
+        // The root's listed children go first, then the others by sibling.
+        let listed = &search.cursors[0].listed;
+        assert_eq!(search.frontier.len(), listed.len());
+        let (rec, ..) = recorded(&f, Subject(Some(race)));
+        let children = Children::new(&Script::default(), None, &rec, &search.params.bounds)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(children.len(), search.cursors[0].len);
+        let sibling = children
             .iter()
-            .map(|e| {
-                let score = search.score(&guide, e);
-                (
-                    (Reverse(score), e.script.deviations(), e.branch, e.sibling),
-                    e,
-                )
-            })
-            .collect();
-        ranked.sort_by_key(|a| a.0);
-        let at = ranked
-            .iter()
-            .position(|(_, e)| {
-                e.script.shifts.len() == 1
-                    && e.script.shifts[0].0 == wake
-                    && window.contains(&e.script.shifts[0].1)
+            .position(|c| {
+                c.script.shifts.len() == 1
+                    && c.script.shifts[0].0 == wake
+                    && window.contains(&c.script.shifts[0].1)
             })
             .expect("a child in the window");
-        let (key, e) = &ranked[at];
-        let mut picks = 0;
-        let mut shifts: BTreeMap<(u32, u64), usize> = BTreeMap::new();
-        for (_, ahead) in &ranked[..at] {
-            match ahead.script.shifts.first() {
-                Some((w, _)) => *shifts.entry(*w).or_default() += 1,
-                None => picks += 1,
-            }
-        }
-        let scores: BTreeMap<u64, usize> = ranked.iter().fold(BTreeMap::new(), |mut m, (k, _)| {
-            *m.entry(k.0.0).or_default() += 1;
-            m
-        });
+        assert!(listed.binary_search(&sibling).is_err(), "listed");
+        let at = listed.len() + sibling - listed.partition_point(|&i| i < sibling);
         println!(
-            "{}: root {:?} through the driver, {:?}; {} children, scores (score: children) {scores:?}",
+            "{}: root {:?} through the driver, {:?}; {} children, {} listed",
             race.name(),
             took,
             search.explored[0].class,
-            ranked.len()
+            children.len(),
+            listed.len()
         );
         println!(
-            "  first in the window: {:?} at rank {at}, score {}; ahead: {picks} picks, shifts of {} wakes {shifts:?}",
-            e.script,
-            key.0.0,
-            shifts.len()
+            "  first in the window: {:?} at rank {at}",
+            children.get(sibling).expect("found").script
         );
     }
 }
 
 /// What the search's rounds cost on R6 with the frozen bounds (`docs/m6-design.md` §9.1):
-/// the root's round, a round of the whole frontier's best, and rounds of the witness
-/// wake's shifts alone, which probe from the root's checkpoints and fold.
-/// Measured 2026-12-22 on 8 threads: the root's round leaves 1,762,623 children and takes
-/// 6.8 s; the next round's 8 runs leave 15,756,430, about 1.75M each, and take 15 s; the
-/// process then holds over 8 GiB, and the retained 12.3M entries encode to 1.09 GB. The
-/// frontier holds every child of depth two, so a budget of more than a few rounds does not
-/// fit in memory at `k` = 2.
+/// each round's time, and what the state holds after it.
 #[test]
 #[ignore = "a measurement of minutes"]
 #[expect(
@@ -1134,21 +1109,17 @@ fn measure_what_the_searchs_rounds_cost() {
         let started = Instant::now();
         search.round(&target, &mut store, params, 8).unwrap();
         println!(
-            "{what}: {:?}, {} run, {} folded, {} left",
+            "{what}: {:?}, {} run, {} folded; {} listed, {} cursors, {} waiting",
             started.elapsed(),
             search.taken - taken,
             search.folded - folded,
-            search.frontier.len()
+            search.frontier.len(),
+            search.cursors.len(),
+            search.waiting()
         );
     };
-    round(&mut search, "root");
-    round(&mut search, "best of all");
-    let wake = (m5ref::TIMER.0, 3);
-    search
-        .frontier
-        .retain(|e| e.script.shifts.len() == 1 && e.script.shifts[0].0 == wake);
-    for i in 0..4 {
-        round(&mut search, &format!("witness wake {i}"));
+    for i in 0..12 {
+        round(&mut search, &format!("round {i}"));
     }
     let started = Instant::now();
     let bytes = search.to_bytes(&guide);

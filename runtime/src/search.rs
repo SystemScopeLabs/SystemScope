@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 
 use systemscope_contracts::event::Phase;
 
-use crate::choice::{BranchPoint, Choice, ChoiceError, Recording, Step, choice_points};
+use crate::choice::{
+    BranchPoint, Choice, ChoiceError, ChoicePoint, Recording, Step, choice_points,
+};
 use crate::jitter::LinkSet;
 use crate::script::Script;
 
@@ -45,65 +47,115 @@ pub struct Child {
     pub branch: BranchPoint,
 }
 
-/// The children of `script`, whose latest branch point is `last` (`None` for the empty
-/// script), from `rec`, its run recorded to its stop rule: none once it has `k`
-/// deviations. In branch-point order, and within a choice point, picks by event, delays by
-/// `d`, and shifts earlier first, each way by `|s|`.
+/// The children of a scripted run, each built when asked for: a run of millions of events
+/// has millions of them.
+#[derive(Clone, Debug)]
+pub struct Children {
+    script: Script,
+    points: Vec<ChoicePoint>,
+    /// The number of children up to and including each point's.
+    ends: Vec<usize>,
+    /// `E`, as a shift.
+    shift: i64,
+}
+
+impl Children {
+    /// The children of `script`, whose latest branch point is `last` (`None` for the empty
+    /// script), from `rec`, its run recorded to its stop rule: none once it has `k`
+    /// deviations. In branch-point order, and within a choice point, picks by event, delays
+    /// by `d`, and shifts earlier first, each way by `|s|`.
+    pub fn new(
+        script: &Script,
+        last: Option<BranchPoint>,
+        rec: &Recording,
+        bounds: &Bounds,
+    ) -> Result<Children, ChoiceError> {
+        let points = if script.deviations() >= bounds.deviations {
+            Vec::new()
+        } else {
+            choice_points(rec, bounds.scope, &bounds.asynchronous, last)?
+        };
+        let delay = usize::try_from(bounds.delay).unwrap_or(usize::MAX);
+        let shift = i64::try_from(bounds.shift).unwrap_or(i64::MAX);
+        let shifts = usize::try_from(bounds.shift).unwrap_or(usize::MAX);
+        let mut total = 0usize;
+        let ends = points
+            .iter()
+            .map(|p| {
+                total += match &p.choice {
+                    Choice::Pick { ready, .. } => ready.len(),
+                    Choice::Delay(_) => delay,
+                    Choice::Shift(_) => shifts.saturating_mul(2),
+                };
+                total
+            })
+            .collect();
+        Ok(Children {
+            script: script.clone(),
+            points,
+            ends,
+            shift,
+        })
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The child at place `i` among its siblings.
+    pub fn get(&self, i: usize) -> Option<Child> {
+        let p = self.ends.partition_point(|&end| end <= i);
+        let point = self.points.get(p)?;
+        let at = i - p.checked_sub(1).map_or(0, |q| self.ends[q]);
+        let mut script = self.script.clone();
+        match &point.choice {
+            Choice::Pick { default, ready } => {
+                let (default, event) = (*default, ready[at]);
+                match script.picks.iter_mut().find(|(d, _)| *d == default) {
+                    Some((_, events)) => events.push(event),
+                    None => {
+                        script.picks.push((default, vec![event]));
+                        script.picks.sort();
+                    }
+                }
+            }
+            Choice::Delay(id) => {
+                script.delays.push((*id, at as u64 + 1));
+                script.delays.sort();
+            }
+            Choice::Shift(id) => {
+                let m = i64::try_from(at).expect("below twice an i64") + 1;
+                let s = if m <= self.shift { -m } else { m - self.shift };
+                script.shifts.push((*id, s));
+                script.shifts.sort();
+            }
+        }
+        Some(Child {
+            script,
+            branch: point.branch,
+        })
+    }
+
+    /// Every child, in order.
+    pub fn iter(&self) -> impl Iterator<Item = Child> + '_ {
+        (0..self.len()).map(|i| self.get(i).expect("below the length"))
+    }
+}
+
+/// Every child of [`Children::new`], at once.
 pub fn children(
     script: &Script,
     last: Option<BranchPoint>,
     rec: &Recording,
     bounds: &Bounds,
 ) -> Result<Vec<Child>, ChoiceError> {
-    if script.deviations() >= bounds.deviations {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    for point in choice_points(rec, bounds.scope, &bounds.asynchronous, last)? {
-        let branch = point.branch;
-        match point.choice {
-            Choice::Pick { default, ready } => {
-                for event in ready {
-                    let mut child = script.clone();
-                    match child.picks.iter_mut().find(|(d, _)| *d == default) {
-                        Some((_, events)) => events.push(event),
-                        None => {
-                            child.picks.push((default, vec![event]));
-                            child.picks.sort();
-                        }
-                    }
-                    out.push(Child {
-                        script: child,
-                        branch,
-                    });
-                }
-            }
-            Choice::Delay(id) => {
-                for d in 1..=bounds.delay {
-                    let mut child = script.clone();
-                    child.delays.push((id, d));
-                    child.delays.sort();
-                    out.push(Child {
-                        script: child,
-                        branch,
-                    });
-                }
-            }
-            Choice::Shift(id) => {
-                let e = i64::try_from(bounds.shift).unwrap_or(i64::MAX);
-                for s in (1..=e).map(|m| -m).chain(1..=e) {
-                    let mut child = script.clone();
-                    child.shifts.push((id, s));
-                    child.shifts.sort();
-                    out.push(Child {
-                        script: child,
-                        branch,
-                    });
-                }
-            }
-        }
-    }
-    Ok(out)
+    Ok(Children::new(script, last, rec, bounds)?.iter().collect())
 }
 
 /// A shift's preemption point (`docs/m6-design.md` §7.6), read from its run step by step:
