@@ -369,12 +369,14 @@ impl BootImage {
             if !valid_perms(seg.perms) || seg.pages.is_empty() {
                 return Err("a segment has no pages or invalid permissions");
             }
-            for p in &seg.pages {
+            for (i, p) in seg.pages.iter().enumerate() {
                 if !p.va.is_multiple_of(page)
                     || p.va < range.start
                     || p.va >= range.end
                     || p.perms != seg.perms
                     || last.is_some_and(|l| p.va <= l)
+                    // A hole inside a segment: a saved walk assumes there is none.
+                    || (i > 0 && last.is_some_and(|l| p.va - l != page))
                 {
                     return Err("a page is misplaced, out of order, or shared");
                 }

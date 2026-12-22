@@ -37,6 +37,20 @@ const PERMS_RULE: &str = "a segment has no pages or invalid permissions";
 const PAGE_RULE: &str = "a page is misplaced, out of order, or shared";
 
 #[test]
+fn a_segment_has_no_hole() {
+    // A saved walk keeps a segment's first address and its frames, so a hole shifts them.
+    let mut p = plan();
+    let seg = p.images[0]
+        .image
+        .segments
+        .iter_mut()
+        .find(|s| s.pages.len() > 1)
+        .unwrap();
+    seg.pages[1].va += 0x1000;
+    assert_eq!(image_rule(&p), Some(PAGE_RULE));
+}
+
+#[test]
 fn a_leaf_is_readable_or_executable_and_never_writable_without_readable() {
     for bits in 0..8u8 {
         let perms = Perms {
