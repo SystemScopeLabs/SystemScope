@@ -2209,8 +2209,12 @@ fn check_life(model: &mut Model, work: Option<&Work>) -> Result<(), RestoreError
                 "modeled kernel: idle after boot with no process running",
             ));
         }
+        // R5 planted leaves the woken process queued while the kernel idles.
         (Life::Up, None)
             if model.is_idle()
+                && !(model.m5.as_ref().is_some_and(|m| {
+                    m.config.defect == Some(crate::Defect::IdleTickDropsWake)
+                }) && !procs.queue().is_empty())
                 && (!procs.queue().is_empty()
                     || model.m5.as_ref().is_some_and(|m| m.requests.is_empty())) =>
         {

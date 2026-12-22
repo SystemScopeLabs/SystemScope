@@ -473,6 +473,10 @@ fn the_planted_defect_drops_the_wake_of_an_idle_tick() {
     assert_eq!(pids(&h, "os.process.wake"), [1]);
     assert!(idle(&h));
     assert_eq!((h.running(), h.queue()), (None, vec![1]));
+    // The state the defect leaves is one this kernel restores.
+    let mut fresh =
+        ModeledKernel::with_processes_m5(procs::config(), procs::plan_of(&files), m5).unwrap();
+    assert!(restore_into(&mut fresh, &snapshot_of(&h.k)).is_ok());
 }
 
 #[test]
