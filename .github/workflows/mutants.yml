@@ -51,9 +51,12 @@ jobs:
           run=true
           if [ -n "$DIFF" ]; then
             git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
-            n=$( { cargo mutants --list --in-diff "$RUNNER_TEMP/pr.diff" --workspace -e 'runtime/**'
-                   cargo mutants --list --in-diff "$RUNNER_TEMP/pr.diff" -p systemscope-runtime
-                 } | grep -c . || true)
+            # Into a file first: a listing that fails must fail the gate, not count zero.
+            cargo mutants --list --in-diff "$RUNNER_TEMP/pr.diff" --workspace -e 'runtime/**' \
+              > "$RUNNER_TEMP/mutants.list"
+            cargo mutants --list --in-diff "$RUNNER_TEMP/pr.diff" -p systemscope-runtime \
+              >> "$RUNNER_TEMP/mutants.list"
+            n=$(grep -c . "$RUNNER_TEMP/mutants.list" || true)
             echo "$n mutants in the changed lines." >> "$GITHUB_STEP_SUMMARY"
             [ "$n" -gt 0 ] || run=false
             # About 20 mutants a shard, each a build and a test run of a minute or two.
@@ -162,15 +165,23 @@ jobs:
     # Named apart from the source-mutant workflows' summary jobs, to be required alone.
     name: mutants summary
     needs: [gate, mutants]
-    if: always() && needs.gate.outputs.run == 'true'
+    # Always: a skipped required check counts as passing.
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: The gate decided
+        if: needs.gate.result != 'success'
+        run: |
+          echo "::error::the gate job did not succeed: ${{ needs.gate.result }}"
+          exit 1
       - uses: actions/download-artifact@v8
+        if: needs.gate.outputs.run == 'true'
         with:
           pattern: mutants.out-*
           path: shards
       - name: Summarize shards
+        if: needs.gate.outputs.run == 'true'
         env:
           SHARDS: ${{ needs.gate.outputs.shards }}
           SHARD_COUNT: ${{ needs.gate.outputs.shard_count }}
