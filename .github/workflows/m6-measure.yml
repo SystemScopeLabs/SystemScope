@@ -1,0 +1,33 @@
+# Times the M6 search's rounds on a CI runner, to fix the run budget of a 6-hour job before
+# any campaign (docs/m6-design.md §23.9). It runs when this file is pushed to the M6.4 branch.
+name: M6 measure
+
+on:
+  push:
+    branches: [feature/m6-4]
+    paths: [.github/workflows/m6-measure.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rounds:
+    name: search rounds on R6
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: systemscope
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: systemscope
+      - uses: ./systemscope/.github/actions/setup
+      - run: nproc
+      - run: >
+          /usr/bin/time -v cargo test --release --locked -p systemscope-acceptance
+          --test m6_feasibility measure_what_the_searchs_rounds_cost
+          -- --ignored --nocapture
