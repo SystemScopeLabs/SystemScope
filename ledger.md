@@ -1,8 +1,23 @@
-# Backlog
+# Ledger
 
-Open items from the 2026-12 audits and the discussion after them. "Read" means checked
-against the code by reading; "reported" means an auditor's claim that nobody has checked.
-Remove a line when it is fixed or decided.
+Work that is open or put off, and the decisions no design document holds. Designs are in
+`docs/`; what was done is in the git log.
+
+- Add a line when something is put off: what, when to take it, and whether it was checked.
+- Delete the line when it is fixed or decided.
+- Read through it when a milestone closes.
+- Add a decision when something is chosen or turned down and no design document says so.
+
+"Read" means checked against the code by reading; "reported" means an auditor's claim that
+nobody has checked.
+
+## Decisions
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-09-27 | A milestone is released as an annotated tag only, with no GitHub Release. | The tag chain is enough. |
+| 2026-10-18 | No broad local `cargo mutants` run without a memory cap: narrow filters, `--in-diff`, or the Mutants workflow. | Looping mutants filled 99% of RAM; only CI caps each run. |
+| 2026-11-19 | The weekly full mutation sweep is dropped; pull requests are gated on their changed lines, and the full sweep runs on demand. | 26 of the last 30 weekly runs had failed and nobody took up their findings; each cost 20 shards of up to 2.5 hours. |
 
 ## Before or during M6.4
 
