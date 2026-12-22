@@ -230,6 +230,10 @@ A search **exhausts** its bounds when every script within them has been run and 
 
 The numerical bounds are frozen after the witnesses (§10) and the measured costs (§9.7) are known. Full exhaustion of `m5-reference` is required only where it is measured to fit. Exhaustion is always required on the small synthetic topologies (§17).
 
+**Frozen at M6.3 (O1)**, for `m5-reference`: `k` = 2, `D` = 2, `E` = 8,000 cycles, the default scope, the timer as the asynchronous set, and the CPU at `COMMIT` as the observer. Every pinned witness (§10) is within them: R6's one shift, R7's two, and R8's one pick. `D` rests on no measurement; no witness delays a message. `B`, the run budgets, the checkpoint interval and memory, and each campaign's reference are set at M6.4, from campaigns that run.
+
+**Full exhaustion of `m5-reference` does not fit a weekly job (O6).** Depth one of the shifts alone is about 560 core-hours, estimated below from probes from init. The weekly job searches it with a budget, and exhaustion is required only on the synthetic topologies.
+
 `E` is frozen at M6.3 to the slice, 8,000 cycles on `m5-reference`. A preemption window sits at a fixed phase after the expiry that dispatched its process, and the timer is periodic with the slice as its period (§23.4), so `E` of the slice reaches every instruction boundary of every slice, of any race, with one shift. The measured need is lower and specific to R6 and R7: R6's windows need 5,015 to 6,226 cycles of one shift, R7's pinned witness 5,308, and its nearest pair of windows 358. `E` below the slice would fix the bound to these races' windows. Run as cycle values, its depth one would be 16,000 shift values of about 22 seconds of one core each (§9.7), about 98 core-hours. Classified by preemption point (§7.6), a value costs a probe, and only one sibling per preemption point runs to the stop. Measured on R6's witness wake (§23.7): the 16,000 values have 694 preemption points, a probe from init costs 0.33 seconds of one core, and R6's window is exactly one of the points, shared by no value outside it. Depth one per wake is then about 1.5 core-hours of probes and 4.2 of runs, a nineteenth of the cycle values' cost, and depth one of all 99 wakes about 560 core-hours (O6).
 
 ### 9.2 Enumeration (D6)
@@ -414,12 +418,12 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 
 | # | Question | Decided at |
 |---|---|---|
-| O1 | The numerical bounds `k`, `D`, scope, `E` (frozen to the slice, §9.1), the asynchronous set, `B`, budgets, checkpoint interval and memory, and the references (A overrides) of each campaign, from the witnesses and the feasibility gate | M6.3 **(open)** |
+| O1 | The numerical bounds `k`, `D`, scope, `E` (frozen to the slice, §9.1), the asynchronous set, `B`, budgets, checkpoint interval and memory, and the references (A overrides) of each campaign, from the witnesses and the feasibility gate | M6.3: the domain bounds (§9.1); `B`, budgets, checkpoints, and references at M6.4 **(open)** |
 | O2 | The scripted session's snapshot format version and byte layout | M6.1: version 5 (§7.4) |
 | O3 | Where the search lives: a library module beside the M4 engine, since M7 will display its results, or the acceptance crate with M5's campaigns | M6.3: split by dependency, the tree in the runtime, the driver in verification, and the campaigns in acceptance (§9.8) |
 | O4 | R8's device and transition | M6.2: the bus's request queueing (§10) |
 | O5 | The coverage score's weights (§11.2) | M6.5 **(open)** |
-| O6 | Whether full exhaustion of `m5-reference` within some bounds fits a weekly job | M6.3 **(open)** |
+| O6 | Whether full exhaustion of `m5-reference` within some bounds fits a weekly job | M6.3: it does not (§9.1) |
 | O7 | Whether a sound reduction (§8.3) or a convergence cut (§9.5) is worth a design revision | M6.8 exit audit **(open)** |
 
 ## 21. Roadmap
@@ -429,8 +433,8 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 | **M6.0** | complete | Design freeze (this document) | docs |
 | **M6.1** | complete | Scripted schedules: identities and counts, scripted ranks and delays, admissibility, the `perturbation.bin` tags, the snapshot format (O2), fork; the empty script checked against the unscripted run; identity proven on every M0–M5 golden | code, tests |
 | **M6.2** | complete | Shifts (§7.6) in scripts, `perturbation.bin`, and snapshots; picks in place of M6.1's group orders (§7.2); choice points, the independent oracle on synthetic topologies, the feasibility gate (§9.7); R6–R8 fixtures and their witnesses (O4) | code, tests, fixtures |
-| **M6.3** | in progress | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); bounds frozen (O1, O3, O6) | code, CI |
-| **M6.4** | planned | Campaigns: every race found within the CI bounds or budget, the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
+| **M6.3** | complete | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); domain bounds frozen (O1), placement (O3), no full exhaustion (O6) | code, CI |
+| **M6.4** | planned | Campaigns: `B`, budgets, checkpoints, and references (O1); every race found within the CI bounds or budget, the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
 | **M6.5** | planned | Schedule coverage and coverage-guided order; the report blessed (O5) | code, CI |
 | **M6.6** | planned | Schedule minimization, evidence, and cross-OS reproducers | code, CI |
 | **M6.7** | planned | Source mutants of the M6 paths; the weekly search | code, CI |
@@ -522,4 +526,4 @@ Measuring revision 6's preemption points on R6's witness wake showed points fine
 - **The sampling phase.** The observer is a component and the phase in which it samples an asynchronous effect, and a preemption point counts only its dispatches in that phase (§7.6). On `m5-reference` that is the CPU's `COMMIT`, its only interrupt sampling point. Siblings with one point now preempt the same process at the same instruction by the CPU's definition, not only by the measurement. The same values have 694 points, and R6's window is exactly one: all 30 of its values and no other.
 - **Not taken.** Counting only loads and stores, or only those of addresses some store writes, would cut 839 retirements to 437 or 402. It assumes an instruction that touches only registers is never a preemption point that matters, which no model in the runtime states, so it would be a heuristic. R6's window holds 2 retirements, one of them its store.
 - **The cost.** Depth one per wake is about 1.5 core-hours of probes from init and 4.2 of runs, and depth one of the 99 wakes about 560 core-hours (§9.1). The driver probes from the parent's checkpoint (§9.3), so its probes cost less than these.
-- **Where a budget gets.** The root's 1,589,371 children have score 1 for 768 and 0 for the rest (`measure_where_the_frontier_ranks_r6_and_r7`). R6's window is first reached at rank 58,086 and R7's first shift at rank 5,421. R7 needs a second shift, a child of depth two, which at score 0 ranks behind every depth-one child: a budget-limited search does not find R7, and its pinned witness (§10) stays its reproduction. Whether a CI budget finds it is measured at M6.4 (§22).
+- **Where a budget gets.** The root's 1,589,371 children have score 1 for 768 and 0 for the rest (`measure_where_the_frontier_ranks_r6_and_r7`). R6's window is first reached at rank 58,086 and R7's first shift at rank 5,421, both measured with no delays (`D` = 0); the delay children of `D` = 2 are not in these ranks. R7 needs a second shift, a child of depth two, which at score 0 ranks behind every depth-one child: a budget-limited search does not find R7, and its pinned witness (§10) stays its reproduction. Whether a CI budget finds it is measured at M6.4 (§22).
