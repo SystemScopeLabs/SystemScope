@@ -11,7 +11,7 @@ use systemscope_verify::checkpoint::Checkpoint;
 use systemscope_verify::compare::{Comparison, Divergence, StreamResult, Verdict};
 use systemscope_verify::error::EngineError;
 use systemscope_verify::locate::{
-    Index, Located, Strategy, Window, locate, lockstep, record_index, recorded, search,
+    Index, Located, Strategy, Window, locate, lockstep, record_index, recorded, resume, search,
     stream_compare,
 };
 use systemscope_verify::observation::Observation;
@@ -473,4 +473,31 @@ fn a_divergence_reports_its_kind() {
     };
     // The auxiliary stream is compared over what both sides emitted, as evidence.
     assert!(auxiliary[0].agrees());
+}
+
+#[test]
+fn an_incomparable_observation_before_a_failure_decides() {
+    let mut strict = profile();
+    strict.primary.kinds[1].fields[1].may_be_absent = false;
+    let plan = the_plan(&strict);
+    let plain = case(InputVariant::None);
+    for budget in 1..40 {
+        let short = Case {
+            input: InputVariant::None,
+            budget,
+        };
+        for (e, a) in [(&plain, &short), (&short, &plain)] {
+            let (mut x, mut y) = (backend(), backend());
+            let got = resume(
+                &plan,
+                &scenario(),
+                (side(&mut x, e), None),
+                (side(&mut y, a), None),
+            );
+            match (naive(&strict, e, a), got) {
+                (Ok(w), Ok(l)) => assert_eq!(l.verdict, w, "{budget}"),
+                (w, g) => assert_eq!(g.map(|l| l.verdict), w, "{budget}"),
+            }
+        }
+    }
 }

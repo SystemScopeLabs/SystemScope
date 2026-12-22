@@ -718,6 +718,10 @@ pub fn resume<'a>(
                 };
             }
         }
+        // A refusal decides here: stepping on could fail and hide it.
+        if refused.iter().any(Option::is_some) {
+            break None;
+        }
         match o {
             [None, None] => break None,
             [Some(eo), Some(ao)] if eo == ao => {
