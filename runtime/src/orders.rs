@@ -207,22 +207,68 @@ impl Reach {
         }
     }
 
-    /// The events `child`'s new deviation moves past, from `parent`'s recording: none if
-    /// the parent did not dispatch the moved event.
-    pub fn passes(&self, child: &Child, parent: &Recording) -> Result<Vec<Pass>, SimError> {
-        let steps = &parent.steps;
-        // Every event the recording holds: its key, identity, and target.
-        let mut events: Vec<(EventKey, EventId, u32)> = Vec::new();
-        for s in steps {
-            let Some(id) = s.event.id else {
-                return Ok(Vec::new());
+    /// `parent`'s recording indexed, to read its children's passes without rereading it:
+    /// a root has millions of children and steps.
+    pub fn index<'a>(&'a self, parent: &'a Recording) -> Index<'a> {
+        let mut dispatched = BTreeMap::new();
+        let mut targets: BTreeMap<u32, Vec<(EventKey, EventId)>> = BTreeMap::new();
+        let mut identified = true;
+        for (i, step) in parent.steps.iter().enumerate() {
+            let Some(id) = step.event.id else {
+                identified = false;
+                break;
             };
-            events.push((s.event.key, id, s.event.target.0));
+            dispatched.entry(id).or_insert(i);
+            let events = targets.entry(step.event.target.0).or_default();
+            events.push((step.event.key, id));
         }
         for &(key, id) in &parent.pending {
-            events.push((key, id, self.target(id)));
+            targets.entry(self.target(id)).or_default().push((key, id));
         }
-        let dispatched = |id: EventId| steps.iter().position(|s| s.event.id == Some(id));
+        for events in targets.values_mut() {
+            events.sort_by_key(|e| e.0);
+        }
+        Index {
+            reach: self,
+            parent,
+            identified,
+            dispatched,
+            targets,
+        }
+    }
+
+    /// [`Index::passes`] of one child.
+    pub fn passes(&self, child: &Child, parent: &Recording) -> Result<Vec<Pass>, SimError> {
+        self.index(parent).passes(child)
+    }
+
+    /// [`Index::candidates`] of one child.
+    pub fn candidates(&self, child: &Child, parent: &Recording) -> Result<Vec<Order>, SimError> {
+        self.index(parent).candidates(child)
+    }
+}
+
+/// One run's recording, indexed by [`Reach::index`].
+pub struct Index<'a> {
+    reach: &'a Reach,
+    parent: &'a Recording,
+    /// Whether every step has an identity.
+    identified: bool,
+    /// The step each event was dispatched at.
+    dispatched: BTreeMap<EventId, usize>,
+    /// Each component's events, dispatched and pending, ascending by key.
+    targets: BTreeMap<u32, Vec<(EventKey, EventId)>>,
+}
+
+impl Index<'_> {
+    /// The events `child`'s new deviation moves past, from the parent's recording: none if
+    /// the parent did not dispatch the moved event.
+    pub fn passes(&self, child: &Child) -> Result<Vec<Pass>, SimError> {
+        let (parent, reach) = (self.parent, self.reach);
+        let steps = &parent.steps;
+        if !self.identified {
+            return Ok(Vec::new());
+        }
         let branch = child.branch;
         let mut out = Vec::new();
         if branch.kind == 0 {
@@ -236,14 +282,14 @@ impl Reach {
                 return Ok(out);
             };
             let i = usize::try_from(branch.at - parent.start - 1).expect("fits");
-            let Some(j) = dispatched(picked) else {
+            let Some(&j) = self.dispatched.get(&picked) else {
                 return Ok(out);
             };
             // The parent dispatches from step `i` on by key, so the events it dispatches
             // before the picked one share its tie group and were scheduled before it.
-            let target = events[j].2;
-            for &(_, other, t) in &events[i..j] {
-                if t == target {
+            let target = steps[j].event.target.0;
+            for step in &steps[i..j] {
+                if let Some(other) = step.event.id.filter(|_| step.event.target.0 == target) {
                     out.push(Pass {
                         component: target,
                         moved: picked,
@@ -255,10 +301,10 @@ impl Reach {
             return Ok(out);
         }
         let id = branch.id;
-        let Some(m) = dispatched(id) else {
+        let Some(&m) = self.dispatched.get(&id) else {
             return Ok(out);
         };
-        let (key, target) = (events[m].0, events[m].2);
+        let (key, target) = (steps[m].event.key, steps[m].event.target.0);
         let origin = parent.origin(key.sequence);
         let (moved, lane) = match id {
             EventId::Msg { link, dir, ordinal } => {
@@ -270,7 +316,7 @@ impl Reach {
                 let Some(o) = origin.filter(|_| d.is_some()) else {
                     return Ok(out);
                 };
-                let tick = o.delayed(d.expect("found").1, &self.domains)?;
+                let tick = o.delayed(d.expect("found").1, &reach.domains)?;
                 (EventKey { tick, ..key }, Some(Source::of(id)))
             }
             EventId::Wake { component, ordinal } => {
@@ -282,7 +328,7 @@ impl Reach {
                 let Some(o) = origin.filter(|_| s.is_some()) else {
                     return Ok(out);
                 };
-                let tick = o.shifted(s.expect("found").1, key.phase, &self.domains)?;
+                let tick = o.shifted(s.expect("found").1, key.phase, &reach.domains)?;
                 (EventKey { tick, ..key }, None)
             }
         };
@@ -295,13 +341,10 @@ impl Reach {
         };
         let before = steps[first].scheduled.start;
         let (low, high) = if later { (key, moved) } else { (moved, key) };
-        for &(k, other, t) in &events {
-            if t == target
-                && k > low
-                && k < high
-                && k.sequence < before
-                && (lane.is_none() || Some(Source::of(other)) != lane)
-            {
+        let events = &self.targets[&target];
+        let from = events.partition_point(|e| e.0 <= low);
+        for &(k, other) in events[from..].iter().take_while(|e| e.0 < high) {
+            if k.sequence < before && (lane.is_none() || Some(Source::of(other)) != lane) {
                 out.push(Pass {
                     component: target,
                     moved: id,
@@ -314,12 +357,8 @@ impl Reach {
     }
 
     /// The orders `child`'s new deviation creates, ascending.
-    pub fn candidates(&self, child: &Child, parent: &Recording) -> Result<Vec<Order>, SimError> {
-        let orders: BTreeSet<Order> = self
-            .passes(child, parent)?
-            .iter()
-            .map(Pass::order)
-            .collect();
+    pub fn candidates(&self, child: &Child) -> Result<Vec<Order>, SimError> {
+        let orders: BTreeSet<Order> = self.passes(child)?.iter().map(Pass::order).collect();
         Ok(orders.into_iter().collect())
     }
 }

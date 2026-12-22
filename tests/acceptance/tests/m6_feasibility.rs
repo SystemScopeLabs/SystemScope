@@ -935,3 +935,129 @@ fn measure_r6s_preemption_classes() {
         );
     }
 }
+
+/// Where the search driver's frontier order (`docs/m6-design.md` §9.9) puts what R6 and
+/// R7 need, under `E` of the slice, `k` = 2, no delays, and the CPU as observer: each
+/// race's root run, its children ranked as the second round ranks them, and the rank of
+/// the first child within each race's window with what is ranked ahead of it. The time
+/// of the root's run through the driver is printed beside it.
+/// Measured 2026-12-22: the root has 1,589,371 children, 768 of score 1 and the rest 0,
+/// and runs through the driver in 5.2 s. R6's window is first reached at rank 58,086
+/// (behind 5,072 picks and the shifts of wakes (8,0..=3)), R7's first shift at rank
+/// 5,421. R7's second shift is a child of depth two, so at score 0 it ranks behind every
+/// depth-one child.
+#[test]
+#[ignore = "a measurement, a minute long"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "a measurement reads wall-clock time around the root's run"
+)]
+fn measure_where_the_frontier_ranks_r6_and_r7() {
+    use std::cmp::Reverse;
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+    use systemscope_acceptance::m5::verify::{config, defective_backend, scenario};
+    use systemscope_runtime::search::Bounds;
+    use systemscope_verify::runtime::RuntimeBackend;
+    use systemscope_verify::search::{Conflicts, Params, Search, Store, StoreParams, Target};
+
+    let f = Fixture::read(&workspace_root()).unwrap_or_else(|e| panic!("{e}"));
+    let timer = m5ref::TIMER.0;
+    // Each race's first shift and its window, from the measured windows.
+    for (race, wake, window) in [
+        (Race::R6, (timer, 3), -5044..=-5015),
+        (Race::R7, (timer, 0), -387..=-358),
+    ] {
+        let bounds = Bounds {
+            deviations: 2,
+            delay: 0,
+            shift: 8000,
+            scope: LinkSet::default(),
+            asynchronous: vec![timer],
+            observer: None,
+        };
+        let header = m5ref::build(
+            &f.firmware,
+            &f.disk,
+            &defective_config(&scripted(Script::default()), None),
+        )
+        .unwrap()
+        .trace_header();
+        let guide = Conflicts::new(bounds.clone(), &header);
+        let defect = race.defect();
+        let adapter = |script: &Script| -> RuntimeBackend {
+            defective_backend(&f, &scripted(script.clone()), defect)
+        };
+        let target = Target {
+            scenario: scenario(&f),
+            input: race.variant(&f.disk).unwrap(),
+            config: config(),
+            plan: the_plan(&f),
+            reference: record(&f, Subject(Some(race)), &Perturbation::default()),
+            adapter: &adapter,
+            guide: &guide,
+        };
+        let params = Params {
+            bounds,
+            round: 1,
+            runs: 1,
+        };
+        let mut search = Search::new(params, Script::default());
+        let store = StoreParams {
+            interval: 0,
+            memory: 0,
+        };
+        let started = Instant::now();
+        search
+            .round(&target, &mut Store::default(), store, 1)
+            .unwrap();
+        let took = started.elapsed();
+        let mut ranked: Vec<_> = search
+            .frontier
+            .iter()
+            .map(|e| {
+                let score = search.score(&guide, e);
+                (
+                    (Reverse(score), e.script.deviations(), e.branch, e.sibling),
+                    e,
+                )
+            })
+            .collect();
+        ranked.sort_by_key(|a| a.0);
+        let at = ranked
+            .iter()
+            .position(|(_, e)| {
+                e.script.shifts.len() == 1
+                    && e.script.shifts[0].0 == wake
+                    && window.contains(&e.script.shifts[0].1)
+            })
+            .expect("a child in the window");
+        let (key, e) = &ranked[at];
+        let mut picks = 0;
+        let mut shifts: BTreeMap<(u32, u64), usize> = BTreeMap::new();
+        for (_, ahead) in &ranked[..at] {
+            match ahead.script.shifts.first() {
+                Some((w, _)) => *shifts.entry(*w).or_default() += 1,
+                None => picks += 1,
+            }
+        }
+        let scores: BTreeMap<u64, usize> = ranked.iter().fold(BTreeMap::new(), |mut m, (k, _)| {
+            *m.entry(k.0.0).or_default() += 1;
+            m
+        });
+        println!(
+            "{}: root {:?} through the driver, {:?}; {} children, scores (score: children) {scores:?}",
+            race.name(),
+            took,
+            search.explored[0].class,
+            ranked.len()
+        );
+        println!(
+            "  first in the window: {:?} at rank {at}, score {}; ahead: {picks} picks, shifts of {} wakes {shifts:?}",
+            e.script,
+            key.0.0,
+            shifts.len()
+        );
+    }
+}

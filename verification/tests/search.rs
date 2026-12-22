@@ -221,18 +221,25 @@ impl Guide for Counts {
     fn decode(&self, d: &mut Decoder<'_>) -> Result<(u32, u64), DecodeError> {
         Ok((d.u32()?, d.u64()?))
     }
-    fn candidates(&self, child: &Child, parent: &Choices) -> Result<Vec<(u32, u64)>, String> {
-        Ok(moved(child)
-            .into_iter()
-            .filter(|&id| parent.steps.iter().any(|s| s.event.id == Some(id)))
-            .flat_map(|id| match id {
-                // A counter's `n`-th event is its wake `n - 1`: one is pending at a time.
-                EventId::Wake { component, ordinal } => {
-                    vec![(component, 101 + ordinal), (component, 201 + ordinal)]
-                }
-                EventId::Msg { .. } => Vec::new(),
-            })
-            .collect())
+    fn candidates(
+        &self,
+        children: &[Child],
+        parent: &Choices,
+    ) -> Result<Vec<Vec<(u32, u64)>>, String> {
+        let offered = |child| {
+            moved(child)
+                .into_iter()
+                .filter(|&id| parent.steps.iter().any(|s| s.event.id == Some(id)))
+                .flat_map(|id| match id {
+                    // A counter's `n`-th event is its wake `n - 1`: one is pending at a time.
+                    EventId::Wake { component, ordinal } => {
+                        vec![(component, 101 + ordinal), (component, 201 + ordinal)]
+                    }
+                    EventId::Msg { .. } => Vec::new(),
+                })
+                .collect()
+        };
+        Ok(children.iter().map(offered).collect())
     }
 }
 

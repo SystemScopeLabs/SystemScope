@@ -38,11 +38,15 @@ pub trait Guide: Sync {
     }
     /// A reader of one run, from its initial state.
     fn reader(&self) -> Box<dyn Reader<Self::Item>>;
-    /// The items `child`'s new deviation could cover, from its parent's recording
-    /// (`docs/m6-design.md` §11.2): the same whether the parent ran from init or from a
-    /// checkpoint before the child's branch point.
-    fn candidates(&self, _child: &Child, _parent: &Choices) -> Result<Vec<Self::Item>, String> {
-        Ok(Vec::new())
+    /// The items each of `children`'s new deviation could cover, in order, from their
+    /// parent's recording (`docs/m6-design.md` §11.2): the same whether the parent ran
+    /// from init or from a checkpoint before a child's branch point.
+    fn candidates(
+        &self,
+        children: &[Child],
+        _parent: &Choices,
+    ) -> Result<Vec<Vec<Self::Item>>, String> {
+        Ok(children.iter().map(|_| Vec::new()).collect())
     }
     /// An item's weight in a score.
     fn weight(&self, _item: &Self::Item) -> u64 {
@@ -129,10 +133,12 @@ impl Guide for Conflicts {
     fn reader(&self) -> Box<dyn Reader<Order>> {
         Box::new(OrderReader::new(self.reach.clone()))
     }
-    fn candidates(&self, child: &Child, parent: &Choices) -> Result<Vec<Order>, String> {
-        self.reach
-            .candidates(child, parent)
-            .map_err(|e| e.to_string())
+    fn candidates(&self, children: &[Child], parent: &Choices) -> Result<Vec<Vec<Order>>, String> {
+        let index = self.reach.index(parent);
+        children
+            .iter()
+            .map(|c| index.candidates(c).map_err(|e| e.to_string()))
+            .collect()
     }
     fn encode(&self, item: &Order, e: &mut Encoder) {
         item.encode(e);
@@ -991,18 +997,18 @@ fn run_one<G: Guide>(
     let class = judge(target, &recording);
     let kids = children(&entry.script, entry.branch, &rec, bounds)
         .map_err(|_| EngineError::Internal("an unscripted run".to_owned()))?;
+    let offered = target
+        .guide
+        .candidates(&kids, &rec)
+        .map_err(|why| EngineError::Internal(format!("candidates: {why}")))?;
     let children = kids
         .into_iter()
-        .map(|child| {
-            let offered: BTreeSet<_> = target
-                .guide
-                .candidates(&child, &rec)
-                .map_err(|why| EngineError::Internal(format!("candidates: {why}")))?
-                .into_iter()
-                .collect();
-            Ok((child, offered.into_iter().collect()))
+        .zip(offered)
+        .map(|(child, items)| {
+            let items: BTreeSet<_> = items.into_iter().collect();
+            (child, items.into_iter().collect())
         })
-        .collect::<Result<_, EngineError>>()?;
+        .collect();
     Ok(Output {
         explored: explored(class, truncated),
         children,
