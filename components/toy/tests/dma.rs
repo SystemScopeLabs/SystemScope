@@ -97,7 +97,8 @@ fn of_kind<'a>(records: &'a [TraceRecord], kind: &str) -> Vec<&'a TraceRecord> {
 #[test]
 fn a_region_past_the_address_space_faults_at_init() {
     let dma = ToyDmaConfig {
-        base: u64::MAX - 3,
+        // The 32 slots of 16 bytes run past the end; their sum would not.
+        base: u64::MAX - 100,
         ..dma_config()
     };
     let mut rt = build_with(1, dma, Duration::from_ns(30));
