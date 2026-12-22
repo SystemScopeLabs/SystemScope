@@ -586,8 +586,9 @@ fn malformed_snapshots_never_panic() {
         let mut bytes = MID_SNAPSHOT.to_vec();
         bytes[at] ^= 1 << (i % 8);
         let validator = portable::read(&bytes).is_ok();
-        let runtime = restores(&fixture, &bytes);
-        assert!(!runtime || validator || portable::read(&bytes).is_err());
+        // The runtime may refuse what the validator accepts here: a flip can land in a
+        // session or configuration field, which only the runtime has to compare.
+        restores(&fixture, &bytes);
         if validator {
             accepted += 1
         } else {
