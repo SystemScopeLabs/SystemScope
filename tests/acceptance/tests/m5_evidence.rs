@@ -15,6 +15,7 @@ use systemscope_acceptance::m5::parallel;
 use systemscope_acceptance::m5::verify::{self, JITTER_LINKS, OUTCOME, outcome_profile};
 use systemscope_contracts::canonical::Decoder;
 use systemscope_contracts::trace::Value;
+use systemscope_os::procop::SWITCH_KIND;
 use systemscope_runtime::jitter::{Jitter, JitterState, Lane, LinkSet};
 use systemscope_runtime::trace::Trace;
 use systemscope_rv32::m5::expected_final;
@@ -156,6 +157,23 @@ fn the_evidence_names_the_engines_schedule_divergence() {
     }
     assert!(reads.is_sorted_by_key(|r| r.event));
     assert!(shared_reads(&t0, 3, x.event.unwrap()).is_err());
+    // An idle kernel dispatches without a switch, so the next one is from 0, not the
+    // process that blocked. It still ends that process's dispatch.
+    let mut idled = t0.clone();
+    for r in &mut idled.records {
+        for (name, value) in &mut r.fields {
+            if r.kind == SWITCH_KIND && *name == "from" && *value == Value::U64(pid) {
+                *value = Value::U64(0);
+            }
+        }
+    }
+    for upto in [x.event.unwrap(), u64::MAX] {
+        assert_eq!(
+            shared_reads(&idled, pid, upto),
+            shared_reads(&t0, pid, upto),
+            "up to {upto}"
+        );
+    }
 }
 
 /// Every finding of the CI campaign, each race at its first diverging seed under A and B,

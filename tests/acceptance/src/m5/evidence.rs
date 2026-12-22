@@ -249,7 +249,7 @@ pub fn shared_reads(trace: &Trace, pid: u64, upto: u64) -> Result<Vec<SharedRead
                 if u(r, "to") == Some(pid) {
                     reads = Some(Vec::new());
                     running = true;
-                } else if u(r, "from") == Some(pid) {
+                } else {
                     running = false;
                 }
             }
