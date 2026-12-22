@@ -2,7 +2,7 @@
 
 > Status: Draft for the M6.0 freeze · Parent: [plan.md](../plan.md) · Builds on: [m5-design.md](m5-design.md), [m4-design.md](m4-design.md), [m0-design.md](m0-design.md)
 
-This document is the design of M6. Items marked **(open)** are decided at the step §21 names, without changing a frozen decision. Revisions 2 and 3 of the draft answer the M6.0 design audit and its review, revision 4 adds shifts of asynchronous wakes after R6's witness search, revision 5 replaces group orders with picks after the oracle's design, revision 6 classifies shifts by their preemption points and ranks the frontier by score before depth after R6's measured windows, and revision 7 counts a preemption point in the observer's sampling phase after the points' measured cost (§23).
+This document is the design of M6. Items marked **(open)** are decided at the step §21 names, without changing a frozen decision. Revisions 2 and 3 of the draft answer the M6.0 design audit and its review, revision 4 adds shifts of asynchronous wakes after R6's witness search, revision 5 replaces group orders with picks after the oracle's design, revision 6 classifies shifts by their preemption points and ranks the frontier by score before depth after R6's measured windows, and revision 7 counts a preemption point in the observer's sampling phase after the points' measured cost. Revision 9 fixes, before any campaign, which races the search must find (§23).
 
 ---
 
@@ -434,7 +434,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 | **M6.1** | complete | Scripted schedules: identities and counts, scripted ranks and delays, admissibility, the `perturbation.bin` tags, the snapshot format (O2), fork; the empty script checked against the unscripted run; identity proven on every M0–M5 golden | code, tests |
 | **M6.2** | complete | Shifts (§7.6) in scripts, `perturbation.bin`, and snapshots; picks in place of M6.1's group orders (§7.2); choice points, the independent oracle on synthetic topologies, the feasibility gate (§9.7); R6–R8 fixtures and their witnesses (O4) | code, tests, fixtures |
 | **M6.3** | complete | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); revision 8's derived frontier (§23.8); domain bounds frozen (O1), placement (O3), no full exhaustion (O6) | code, CI |
-| **M6.4** | planned | Campaigns: `B`, budgets, checkpoints, and references (O1); every race found within the CI bounds or budget, the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
+| **M6.4** | planned | Campaigns: `B`, budgets, checkpoints, and references (O1); R1–R3, R5, and R8 found and R6 and R7 reported (§23.9), the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
 | **M6.5** | planned | Schedule coverage and coverage-guided order; the report blessed (O5) | code, CI |
 | **M6.6** | planned | Schedule minimization, evidence, and cross-OS reproducers | code, CI |
 | **M6.7** | planned | Source mutants of the M6 paths; the weekly search | code, CI |
@@ -445,7 +445,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 - [ ] **Identity.** Without a script, every M0–M5 golden, expected stream, corpus entry, coverage report, and reproducer is byte-identical, and every M0–M5 CI job passes.
 - [ ] **Exactness.** On the synthetic topologies, the search exhausts its bounds and covers exactly the oracle's orderings, each once.
 - [ ] **Determinism.** Every search report, coverage report, finding, minimized script, and reproducer is byte-identical on Linux and Windows and at 1, 2, and 4 workers, and a resumed search reports as an uninterrupted one. Every forked child equals its run from the initial state.
-- [ ] **Detection.** Every planted order-dependent bug, R1–R3 and R5–R8, is found within the stated CI bounds or budget, through its pinned `outcome` divergence, and located by M4.
+- [ ] **Detection.** R1–R3, R5, and R8 are each found by the search within the stated CI bounds and budget, through their pinned `outcome` divergence, and located by M4. R6 and R7 are each reproduced by their pinned witness (§10) and located by M4; what the search finds on them is reported, not judged (§23.9).
 - [ ] **No false positives.** The unpatched `m5-reference` agrees on `m5.outcome` on every script the CI search runs, and `m2-` and `m3-reference` pass their judges on every script of theirs. Each report states whether its bounds were exhausted.
 - [ ] **Minimization.** Each finding's script is 1-minimal under §13's operations, keeps its failure signature, and its reproducer replays byte for byte.
 - [ ] **Coverage.** The coverage report states, for each subject, the bounds, the references, the choice points, the conflicting-pair orders and preemption points explored, and the frontier left.
@@ -541,3 +541,14 @@ Running rounds on `m5-reference` with the frozen bounds showed that the search s
 - **Encoding.** A new state format holds the listed entries, and each cursor with its listed siblings. A resumed search runs as the uninterrupted one, as before (§9.6).
 - **What it does not change.** The domain, exhaustion and its claim, classification, preemption points, the guide, and the bounds. It does not make R7 findable within a budget: `k` = 2 still holds about 10^12 scripts. It makes a larger budget search further instead of running out of memory.
 - **Check.** On synthetic topologies, the driver's runs, in order, equal those of a reference that lists every child and sorts by the key above, for several batch sizes, and the state decodes back at every round boundary. On `m5-reference` with `B` = 8, 89 runs leave 138,592,995 children waiting, 15,316 of them listed, in 1,689,575 state bytes; R6's and R7's witnesses keep their ranks (§9.1). The store had held the observations outside its budget, about 37 MB a run in memory and 3.3 GB after 89 runs; they now count, encoded, against it. The budget bounds encoded bytes, not the process: under 1 GiB it peaked at 6.9 GB, since observations take about four times their encoded size in memory.
+
+### 23.9 Revision 9: the Detection Criterion
+
+Fixed before any M6.4 campaign, so that no result can move it.
+
+- **The conflict.** §22 asked the search to find every planted race within the CI bounds or budget, while §23.7 says a budget-limited search does not find R7: it needs two shifts, `k` = 2 holds about 10^12 scripts, and its second shift ranks behind every depth-one child.
+- **Required of the search.** R1–R3, R5, and R8. Only R8 is measured to be within reach: 358 single picks find it (§9.7). Whether the search finds R1–R3 and R5 within budget is not measured, so the criterion can fail, and then the result is reported as it is.
+- **Required by witness.** R6 and R7. Their pinned witnesses reproduce them, M4 locates them, and they are minimized and replayed like any finding. R6's window is first reached at rank 58,086, measured with `D` = 0 (§23.7), and the runs needed to get there are not measured. The search still runs on both and reports what it finds.
+- **Budget.** A race's search gets at most one CI job of 6 hours. The run budget that fits is fixed from a timing on the CI runner before the first campaign, and is not raised because a required race was missed.
+- **What M6 does not claim.** That the search finds a race needing two shifts, or R6 within a budget.
+
