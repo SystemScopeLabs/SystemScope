@@ -15,6 +15,7 @@
 //! of the whole run, since every event scheduled before the checkpoint has a branch
 //! position at or before it.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::jitter::{LinkSet, MessageId};
@@ -220,9 +221,10 @@ pub fn choice_points(
                 .iter()
                 .min_by_key(|&&j| counter(j))
                 .expect("the dispatched event is pending");
+            let firsts = first_of_lanes(pending.iter().map(|&p| ids[p]));
             let mut ready: Vec<EventId> = pending
                 .iter()
-                .filter(|&&j| j != default && !behind(ids[j], pending.iter().map(|&p| ids[p])))
+                .filter(|&&j| j != default && !behind(ids[j], &firsts))
                 .map(|&j| ids[j])
                 .collect();
             if !ready.is_empty() {
@@ -278,12 +280,25 @@ fn push_deviation(
     });
 }
 
-/// Whether `id` is a message with an earlier message of its lane among `others`.
-fn behind(id: EventId, mut others: impl Iterator<Item = EventId>) -> bool {
+/// The lowest message ordinal of each lane, `(link, dir)`, among `ids`.
+fn first_of_lanes(ids: impl Iterator<Item = EventId>) -> BTreeMap<(u32, u8), u64> {
+    let mut firsts = BTreeMap::new();
+    for id in ids {
+        if let EventId::Msg { link, dir, ordinal } = id {
+            let first = firsts.entry((link, dir)).or_insert(ordinal);
+            *first = ordinal.min(*first);
+        }
+    }
+    firsts
+}
+
+/// Whether `id` is a message with an earlier message of its lane, whose lowest ordinals
+/// are `firsts`.
+fn behind(id: EventId, firsts: &BTreeMap<(u32, u8), u64>) -> bool {
     let EventId::Msg { link, dir, ordinal } = id else {
         return false;
     };
-    others.any(|o| {
-        matches!(o, EventId::Msg { link: l, dir: d, ordinal: n } if (l, d) == (link, dir) && n < ordinal)
-    })
+    firsts
+        .get(&(link, dir))
+        .is_some_and(|&first| first < ordinal)
 }
