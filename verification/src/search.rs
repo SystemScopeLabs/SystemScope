@@ -363,9 +363,9 @@ impl Store {
     }
 
     /// Keeps each entry's parent's latest checkpoint before its branch point, and each
-    /// cursor's parent's checkpoints from the latest before its next child's branch point
-    /// on, or all of them when that point is not at hand, within `memory`: the farthest
-    /// from the branch point it serves goes first, ties by run and event index.
+    /// cursor's parent's checkpoints, since its later children branch anywhere after the
+    /// parent's last, within `memory`: the farthest from the next child's branch point
+    /// goes first, ties by run and event index.
     fn prune<I>(&mut self, frontier: &[Entry<I>], cursors: &[Cursor], memory: usize) {
         let mut nearest: BTreeMap<(usize, u64), u64> = BTreeMap::new();
         let mut serve = |key, d| {
@@ -382,10 +382,9 @@ impl Store {
         }
         for c in cursors {
             let run = c.parent;
-            let next = self.children.get(&run).and_then(|k| k.get(c.next));
+            let next = self.children.get(&run).and_then(|k| k.nth(c.next));
             let at = next.map(|child| child.branch.at);
-            let from = at.and_then(|at| self.latest(run, at)).map_or(0, |k| k.1);
-            for (&key, _) in self.checkpoints.range((run, from)..=(run, u64::MAX)) {
+            for (&key, _) in self.checkpoints.range((run, 0)..=(run, u64::MAX)) {
                 serve(key, at.map_or(u64::MAX, |at| key.1.abs_diff(at)));
             }
         }
@@ -502,7 +501,12 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             (Reverse(*score), e.script.deviations(), e.parent, e.sibling)
         });
         let n = self.params.round.max(1);
-        let mut ranked = ranked.into_iter().peekable();
+        // Scripts with a score and those without take half a round each, so that scored
+        // ones, which each run adds to, cannot keep the rest waiting (§23.10).
+        let scored = ranked.partition_point(|(score, _)| *score > 0);
+        let mut plain = ranked.split_off(scored).into_iter().peekable();
+        let mut guided = ranked.into_iter().peekable();
+        let mut guided_turns = 0;
         // Where each cursor reads next; `head` is the first with a child left.
         let mut next: Vec<usize> = self.cursors.iter().map(|c| c.next).collect();
         let mut head = 0;
@@ -522,12 +526,16 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
                     let depth = self.explored[c.parent].script.deviations() + 1;
                     (depth, Some(c.parent), next[head])
                 });
-                let listed = ranked.peek().is_some_and(|(score, e)| {
+                let listed = plain.peek().is_some_and(|(_, e)| {
                     let key = (e.script.deviations(), e.parent, e.sibling);
-                    *score > 0 || derived.is_none_or(|d| key < d)
+                    derived.is_none_or(|d| key < d)
                 });
-                if listed {
-                    turns.push(Turn::Listed(ranked.next().expect("peeked").1));
+                let others = listed || derived.is_some();
+                if guided.peek().is_some() && (guided_turns < n.div_ceil(2) || !others) {
+                    turns.push(Turn::Listed(guided.next().expect("peeked").1));
+                    guided_turns += 1;
+                } else if listed {
+                    turns.push(Turn::Listed(plain.next().expect("peeked").1));
                 } else if let Some((_, Some(parent), sibling)) = derived {
                     turns.push(Turn::Derived(parent, sibling));
                     next[head] = self.cursors[head].unlisted(sibling + 1);
@@ -545,7 +553,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
                     let e = match turn {
                         Turn::Listed(e) => e,
                         Turn::Derived(parent, sibling) => {
-                            let child = store.children[&parent].get(sibling);
+                            let child = store.children[&parent].nth(sibling);
                             let child = child.expect("a cursor's length is checked");
                             Entry {
                                 script: child.script,
@@ -583,7 +591,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             }
         }
         let outputs = run_all(target, &self.params.bounds, store_params, &jobs, threads)?;
-        self.frontier = ranked.map(|(_, e)| e).collect();
+        self.frontier = guided.chain(plain).map(|(_, e)| e).collect();
         for (cursor, next) in self.cursors.iter_mut().zip(next) {
             cursor.next = next;
         }
@@ -974,7 +982,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
 }
 
 /// The format of a saved search state.
-const STATE_FORMAT: &str = "systemscope-search-5";
+const STATE_FORMAT: &str = "systemscope-search-6";
 
 /// Why a decoded search state is not one a search reaches.
 fn invalid(what: &'static str) -> DecodeError {
@@ -1257,13 +1265,16 @@ fn run_one<G: Guide>(
     if offer {
         let items = target
             .guide
-            .candidates(&mut children.iter(), &rec)
+            .candidates(
+                &mut (0..children.len()).filter_map(|i| children.nth(i)),
+                &rec,
+            )
             .map_err(|why| EngineError::Internal(format!("candidates: {why}")))?;
         for (sibling, items) in items.into_iter().enumerate() {
             if items.is_empty() {
                 continue;
             }
-            let child = children.get(sibling).expect("a candidate list per child");
+            let child = children.nth(sibling).expect("a candidate list per child");
             let items: BTreeSet<_> = items.into_iter().collect();
             offered.push((sibling, child, items.into_iter().collect()));
         }

@@ -21,12 +21,12 @@ use systemscope_contracts::snapshot::{RestoreError, SnapshotReader, SnapshotWrit
 use systemscope_contracts::time::{ClockDomainId, Frequency, Rounding, SimulationClock, Tick};
 use systemscope_contracts::topology::LinkLatency;
 use systemscope_contracts::trace::TraceRecord;
-use systemscope_runtime::choice::{BranchPoint, Recording as Choices, Step};
+use systemscope_runtime::choice::{BranchPoint, ChoiceError, Recording as Choices, Step};
 use systemscope_runtime::jitter::LinkSet;
 use systemscope_runtime::orders::{Order, OrderReader, Reach, Source};
 use systemscope_runtime::runtime::{Runtime, SessionConfig};
 use systemscope_runtime::script::{EventId, Origin, Script};
-use systemscope_runtime::search::{Bounds, Child, PreemptionPoint, children};
+use systemscope_runtime::search::{Bounds, Child, Children, PreemptionPoint};
 use systemscope_runtime::topology::TopologyBuilder;
 use systemscope_verify::backend::{Backend, Side, run};
 use systemscope_verify::case::Scenario;
@@ -38,6 +38,17 @@ use systemscope_verify::runtime::RuntimeBackend;
 use systemscope_verify::search::{
     Class, Conflicts, Guide, Params, Reader, Search, Store, StoreParams, Target, Unguided,
 };
+
+/// The children of a run, in the order a search takes them.
+fn ordered(
+    script: &Script,
+    last: Option<BranchPoint>,
+    rec: &Choices,
+    bounds: &Bounds,
+) -> Result<Vec<Child>, ChoiceError> {
+    let kids = Children::new(script, last, rec, bounds)?;
+    Ok((0..kids.len()).filter_map(|i| kids.nth(i)).collect())
+}
 
 fn the_plan() -> Plan {
     let support = pair_backend(Script::default()).support();
@@ -115,7 +126,7 @@ fn tree(script: Script, last: Option<BranchPoint>, bounds: &Bounds, out: &mut Ve
     if duplicate {
         return;
     }
-    for child in children(&script, last, &rec, bounds).unwrap() {
+    for child in ordered(&script, last, &rec, bounds).unwrap() {
         tree(child.script, Some(child.branch), bounds, out);
     }
 }
@@ -173,15 +184,16 @@ fn the_driver_runs_every_script_of_the_tree_once_and_judges_it() {
     let ran = order(&search);
     assert_eq!(ran.len(), expected.len());
     assert_eq!(set(&ran), set(&scripts));
-    // Depth first, and within a depth by branch point, unguided.
-    let keys: Vec<_> = search
-        .explored
-        .iter()
-        .map(|e| (e.script.deviations(), e.branch))
+    // Depth first, and the root's children in the search's order, unguided.
+    let depths: Vec<_> = ran.iter().map(Script::deviations).collect();
+    assert!(depths.is_sorted(), "{depths:?}");
+    let (_, rec) = stepped(&Script::default());
+    let first: Vec<_> = ordered(&Script::default(), None, &rec, &bounds)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.script)
         .collect();
-    assert!(keys.is_sorted_by_key(|k| k.0), "{keys:?}");
-    let depth_one: Vec<_> = keys.iter().filter(|k| k.0 == 1).collect();
-    assert!(depth_one.is_sorted(), "{depth_one:?}");
+    assert_eq!(ran[1..=first.len()], first[..]);
     let reference = recorded(&Script::default(), config());
     for e in &search.explored {
         let (_, duplicate) = expected.iter().find(|x| x.0 == e.script).unwrap();
@@ -582,7 +594,7 @@ fn checkpoints_sit_at_the_first_boundary_of_each_interval() {
     search.round(&target, &mut s, store, 2).unwrap();
     assert!(s.bytes() > 0);
     let (_, rec) = stepped(&Script::default());
-    let kids = children(&Script::default(), None, &rec, &search.params.bounds).unwrap();
+    let kids = ordered(&Script::default(), None, &rec, &search.params.bounds).unwrap();
     let all = boundaries(&Script::default(), 1000);
     let from = all.range(..kids[0].branch.at).next_back().copied();
     let expected: BTreeSet<u64> = all.range(from.unwrap_or(0)..).copied().collect();
@@ -608,7 +620,16 @@ fn the_run_budget_is_checked_between_rounds() {
     assert!(search.done() && !search.exhausted());
     assert_eq!(search.explored.len(), 7);
     // The root's 12 children, less the 6 run, and the children of those 6.
-    assert_eq!(search.waiting(), 12 - 6 + (6..12).sum::<usize>());
+    let added: usize = search.explored[1..]
+        .iter()
+        .map(|e| {
+            let (_, rec) = stepped(&e.script);
+            ordered(&e.script, e.branch, &rec, &search.params.bounds)
+                .unwrap()
+                .len()
+        })
+        .sum();
+    assert_eq!(search.waiting(), 12 - 6 + added);
 }
 
 #[test]
@@ -640,7 +661,7 @@ fn a_run_past_the_event_limit_is_truncated_and_extended_where_it_ran() {
 
 /// The state's canonical bytes after the whole `mixed(2, 2)` search under `Counts`, a
 /// committed expectation: the same on every host.
-const EXPECTED_STATE: &str = "72ce3b86a9f3a100a62d367a0824a6f67003c64c253565fde1169da9ccdb64d4";
+const EXPECTED_STATE: &str = "7176eb56aaaa09b39695c5b21920d53d60982845ea214d739ace0463ecaea39c";
 
 #[test]
 fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
@@ -818,12 +839,27 @@ fn listed_in_full<G: Guide<Item = (u32, u64)>>(
     let mut coverage = BTreeSet::new();
     let mut ran = Vec::new();
     while !list.is_empty() && ran.len() < runs {
-        list.sort_by_cached_key(|e| {
+        let score = |e: &Listed| -> u64 {
             let fresh = e.candidates.iter().filter(|c| !coverage.contains(*c));
-            let score: u64 = fresh.map(|c| guide.weight(c)).sum();
-            (Reverse(score), e.script.deviations(), e.parent, e.sibling)
+            fresh.map(|c| guide.weight(c)).sum()
+        };
+        list.sort_by_cached_key(|e| {
+            (
+                Reverse(score(e)),
+                e.script.deviations(),
+                e.parent,
+                e.sibling,
+            )
         });
-        let taken: Vec<Listed> = list.drain(..round.min(list.len())).collect();
+        // Half a round each for scripts with a score and without one, and the rest of
+        // the round for whichever has any left.
+        let scored = list.iter().take_while(|e| score(e) > 0).count();
+        let mut plain = list.split_off(scored);
+        let half = round.div_ceil(2).min(list.len());
+        let mut taken: Vec<Listed> = list.drain(..half).collect();
+        taken.extend(plain.drain(..(round - taken.len()).min(plain.len())));
+        taken.extend(list.drain(..(round - taken.len()).min(list.len())));
+        list.append(&mut plain);
         for entry in taken {
             let parent = Some(ran.len());
             ran.push(entry.script.clone());
@@ -848,7 +884,7 @@ fn listed_in_full<G: Guide<Item = (u32, u64)>>(
             }
             rec.stop(b.runtime().unwrap()).unwrap();
             coverage.extend(covered);
-            let kids = children(&entry.script, entry.last, &rec, bounds).unwrap();
+            let kids = ordered(&entry.script, entry.last, &rec, bounds).unwrap();
             let offered = guide.candidates(&mut kids.clone().into_iter(), &rec);
             for (sibling, (child, candidates)) in kids.into_iter().zip(offered.unwrap()).enumerate()
             {
@@ -889,7 +925,7 @@ fn takes_what_a_full_list_would<G: Guide<Item = (u32, u64)>>(guide: &G, p: Param
         for e in &search.explored[merged..] {
             if e.class != Class::Duplicate {
                 let (_, rec) = stepped(&e.script);
-                all += children(&e.script, e.branch, &rec, &search.params.bounds)
+                all += ordered(&e.script, e.branch, &rec, &search.params.bounds)
                     .unwrap()
                     .len();
             }
@@ -1024,7 +1060,7 @@ fn over_the_budget_the_checkpoint_farthest_from_its_branch_point_goes_first() {
     // §9.9's distances, from the state: the listed children's branch points, and the
     // root's cursor's next child's.
     let (_, rec) = stepped(&Script::default());
-    let kids = children(&Script::default(), None, &rec, &p.bounds).unwrap();
+    let kids = ordered(&Script::default(), None, &rec, &p.bounds).unwrap();
     let next = kids[search.cursors[0].next].branch.at;
     let latest = |at: u64| all.iter().filter(|k| k.1 < at).map(|k| k.1).max();
     let distance = |key: u64| {
@@ -1182,7 +1218,7 @@ fn the_guides_defaults_and_the_conflicts_candidates() {
     let header = rt.trace_header();
     let guide = Conflicts::new(bounds.clone(), &header);
     let reach = Reach::new(bounds.clone(), header.clock_domains, header.links);
-    let kids = children(&Script::default(), None, &rec, &bounds).unwrap();
+    let kids = ordered(&Script::default(), None, &rec, &bounds).unwrap();
     let expected: Vec<Vec<Order>> = kids
         .iter()
         .map(|c| reach.candidates(c, &rec).unwrap())

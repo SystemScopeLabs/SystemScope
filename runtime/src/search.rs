@@ -55,6 +55,9 @@ pub struct Children {
     points: Vec<ChoicePoint>,
     /// The number of children up to and including each point's.
     ends: Vec<usize>,
+    /// Each kind's points, picks, delays, and shifts: each point with the number of
+    /// children of its kind up to and including its own.
+    kinds: [Vec<(usize, usize)>; 3],
     /// `E`, as a shift.
     shift: i64,
 }
@@ -91,10 +94,25 @@ impl Children {
                 total
             })
             .collect();
+        let mut kinds: [Vec<(usize, usize)>; 3] = Default::default();
+        let mut before = 0;
+        for (at, (p, &end)) in points.iter().zip::<&Vec<usize>>(&ends).enumerate() {
+            let kind = match p.choice {
+                Choice::Pick { .. } => 0,
+                Choice::Delay(_) => 1,
+                Choice::Shift(_) => 2,
+            };
+            if end > before {
+                let total = kinds[kind].last().map_or(0, |k| k.1);
+                kinds[kind].push((at, total.saturating_add(end - before)));
+            }
+            before = end;
+        }
         Ok(Children {
             script: script.clone(),
             points,
             ends,
+            kinds,
             shift,
         })
     }
@@ -147,10 +165,60 @@ impl Children {
         })
     }
 
+    /// The child a search takes `n`th: a pick, a delay, and a shift in turn while each
+    /// kind has one left, each kind's spread over the run (`docs/m6-design.md` §23.10).
+    pub fn nth(&self, n: usize) -> Option<Child> {
+        self.get(self.place(n)?)
+    }
+
+    /// The place among its siblings of the child [`Children::nth`] returns.
+    fn place(&self, n: usize) -> Option<usize> {
+        let of = |k: usize| self.kinds[k].last().map_or(0, |p| p.1);
+        if n >= self.len() {
+            return None;
+        }
+        // The kinds take turns; one with none left drops out.
+        let (mut left, mut taken) = (n, 0);
+        let (kind, turn) = loop {
+            let live: Vec<usize> = (0..3).filter(|&k| of(k) > taken).collect();
+            let fewest = live.iter().map(|&k| of(k)).min()?;
+            let turns = (fewest - taken).saturating_mul(live.len());
+            if left < turns {
+                break (live[left % live.len()], taken + left / live.len());
+            }
+            left -= turns;
+            taken = fewest;
+        };
+        let j = spread(turn, of(kind));
+        let points = &self.kinds[kind];
+        let at = points.partition_point(|&(_, end)| end <= j);
+        let (point, _) = points[at];
+        let first = at.checked_sub(1).map_or(0, |q| points[q].1);
+        let start = point.checked_sub(1).map_or(0, |q| self.ends[q]);
+        Some(start + (j - first))
+    }
+
     /// Every child, in order.
     pub fn iter(&self) -> impl Iterator<Item = Child> + '_ {
         (0..self.len()).map(|i| self.get(i).expect("below the length"))
     }
+}
+
+/// The `turn`th of `0..n` in an order whose every prefix spreads over the range: steps of
+/// the golden ratio of `n`, made coprime to `n` so that each comes once.
+fn spread(turn: usize, n: usize) -> usize {
+    let gcd = |mut a: usize, mut b: usize| {
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let mut stride = ((n as u128 * 0x9E37_79B9_7F4A_7C15) >> 64) as usize;
+    stride = stride.max(1);
+    while gcd(stride, n) != 1 {
+        stride += 1;
+    }
+    (turn as u128 * stride as u128 % n as u128) as usize
 }
 
 /// Every child of [`Children::new`], at once.
