@@ -95,6 +95,19 @@ fn of_kind<'a>(records: &'a [TraceRecord], kind: &str) -> Vec<&'a TraceRecord> {
 }
 
 #[test]
+fn a_region_past_the_address_space_faults_at_init() {
+    let dma = ToyDmaConfig {
+        base: u64::MAX - 3,
+        ..dma_config()
+    };
+    let mut rt = build_with(1, dma, Duration::from_ns(30));
+    assert!(matches!(
+        rt.init(),
+        Err(RuntimeError::Faulted(SimError::ComponentFault(_)))
+    ));
+}
+
+#[test]
 fn every_write_completes_once_under_ascending_txns_inside_the_region() {
     let records = records(build(1, 8, 16, Duration::from_ns(30)));
     let issued = of_kind(&records, "toy.dma.issue");

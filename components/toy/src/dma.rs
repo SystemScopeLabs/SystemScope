@@ -179,6 +179,12 @@ impl Component for ToyDma {
                 "toy dma: max_outstanding and slots must be non-zero",
             ));
         }
+        let region = u64::from(self.config.slots) * u64::from(self.config.access_len);
+        if self.config.base.checked_add(region).is_none() {
+            return Err(SimError::ComponentFault(
+                "toy dma: the region runs past the address space",
+            ));
+        }
         if self.config.ops > 0 {
             self.schedule_gap(ctx)?;
         }
