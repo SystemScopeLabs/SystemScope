@@ -10,6 +10,10 @@ events, the same state, and the same trace, on every supported platform.
 [docs/releases/m5-exit-audit.md](docs/releases/m5-exit-audit.md). SystemScope is still an
 early system, not a usable simulator of real hardware.
 
+**M6: Systematic Schedule Exploration** is in progress: scripted schedules and the bounded
+search over them (M6.0–M6.3) are on `main`; its campaigns, coverage, minimization,
+reproducers, and exit audit are not ([docs/m6-design.md](docs/m6-design.md) §21).
+
 | Milestone | Status | Tag |
 |---|---|---|
 | M0 | complete | `v0.1.0-m0` |
@@ -154,13 +158,14 @@ pinned in `.github/actions/setup/action.yml`.
 | **M3** (`v0.4.0-m3`) | Modeled OS backend: processes, syscalls, Sv32 virtual memory |
 | **M4** (`v0.5.0-m4`) | Verification & Debugging Engine: compare executions at stable architectural boundaries, locate the first divergence, produce structured diagnostic evidence, and build portable reproducers |
 | **M5** (`v0.6.0-m5`) | Timing Exploration: seeded timing-perturbation campaigns over CPU, interrupts, DMA, storage, and OS, compared through the M4 engine, with `arch` coverage and a wider reference workload |
-| M6 (planned) | Systematic Schedule Exploration: a bounded search over the event orderings the model admits, with schedule coverage and minimized, reproducible failing schedules |
+| M6 (in progress) | Systematic Schedule Exploration: a bounded search over the event orderings the model admits, with schedule coverage and minimized, reproducible failing schedules |
 | M7 (planned) | SystemScope Visualizer / Interactive Debugger: topology, timeline, state, step, step back, seek, breakpoint, filter, plus views of M4 divergences, reproducers, and M6 schedules, built on time-travel queries, a CLI, and Perfetto export that come first |
 | M8 (planned) | Native guest OS backend: a C/assembly tiny kernel |
 | M9 (planned) | SystemVerilog CPU backend via Verilator |
 
 M0–M5 are complete ([M4 exit audit](docs/releases/m4-exit-audit.md),
-[M5 exit audit](docs/releases/m5-exit-audit.md)). M6–M9 are not implemented. They are described in [plan.md](plan.md) §11, M4 in the design
+[M5 exit audit](docs/releases/m5-exit-audit.md)). M6 is in progress and M7–M9 are not implemented.
+They are described in [plan.md](plan.md) §11, M4 in the design
 [docs/m4-design.md](docs/m4-design.md), and M5 in [docs/m5-design.md](docs/m5-design.md). The SystemVerilog backend was planned as M5, moved
 to M8 after M4, and to M9 after M5, when Schedule Exploration became M6 and the native kernel
 moved to M8. The Visualizer was first planned as M4 and moved to M7, with its scope unchanged.
