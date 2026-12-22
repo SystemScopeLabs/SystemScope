@@ -433,7 +433,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 | **M6.0** | complete | Design freeze (this document) | docs |
 | **M6.1** | complete | Scripted schedules: identities and counts, scripted ranks and delays, admissibility, the `perturbation.bin` tags, the snapshot format (O2), fork; the empty script checked against the unscripted run; identity proven on every M0–M5 golden | code, tests |
 | **M6.2** | complete | Shifts (§7.6) in scripts, `perturbation.bin`, and snapshots; picks in place of M6.1's group orders (§7.2); choice points, the independent oracle on synthetic topologies, the feasibility gate (§9.7); R6–R8 fixtures and their witnesses (O4) | code, tests, fixtures |
-| **M6.3** | in progress | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); domain bounds frozen (O1), placement (O3), no full exhaustion (O6) | code, CI |
+| **M6.3** | complete | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); revision 8's derived frontier (§23.8); domain bounds frozen (O1), placement (O3), no full exhaustion (O6) | code, CI |
 | **M6.4** | planned | Campaigns: `B`, budgets, checkpoints, and references (O1); every race found within the CI bounds or budget, the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
 | **M6.5** | planned | Schedule coverage and coverage-guided order; the report blessed (O5) | code, CI |
 | **M6.6** | planned | Schedule minimization, evidence, and cross-OS reproducers | code, CI |
