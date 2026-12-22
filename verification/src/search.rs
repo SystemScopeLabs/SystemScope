@@ -266,10 +266,15 @@ pub struct Search<I> {
     pub rounds: u64,
     /// The scripts taken from the frontier.
     pub taken: u64,
-    /// The shifts dropped from the frontier as a later sibling's preemption point
-    /// (`docs/m6-design.md` §7.6): probed, never run to the stop.
+    /// The shifts dropped from the frontier as an earlier taken sibling's preemption
+    /// point (`docs/m6-design.md` §7.6): probed, never run to the stop.
     pub folded: u64,
+    /// The preemption points of the shifts taken, by parent run and branch point.
+    pub points: BTreeSet<Point>,
 }
+
+/// A parent run, a shift's branch point, and its preemption point.
+pub type Point = (usize, BranchPoint, Option<u64>);
 
 /// Checkpoints and observations kept for forks, by run.
 #[derive(Default)]
@@ -375,6 +380,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             rounds: 0,
             taken: 0,
             folded: 0,
+            points: BTreeSet::new(),
         }
     }
 
@@ -434,20 +440,50 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
                     b.sibling,
                 ))
         });
-        let n = self.params.round.max(1).min(ranked.len());
-        let jobs: Vec<(Entry<I>, Option<From>)> = ranked[..n]
-            .iter()
-            .map(|(_, e)| {
-                let from = match (e.parent, e.branch) {
-                    (Some(run), Some(b)) => store.from(run, b.at),
-                    _ => None,
-                };
-                (e.clone(), from)
-            })
-            .collect();
+        let n = self.params.round.max(1);
+        let mut ranked = ranked.into_iter().map(|(_, e)| e);
+        let mut jobs: Vec<(Entry<I>, Option<From>)> = Vec::new();
+        let mut points = BTreeSet::new();
+        let mut folded = 0;
+        // A shift is probed only when its turn comes: a root has millions of them.
+        while jobs.len() < n {
+            let chunk: Vec<(Entry<I>, Option<From>)> = ranked
+                .by_ref()
+                .take(n - jobs.len())
+                .map(|e| {
+                    let from = match (e.parent, e.branch) {
+                        (Some(run), Some(b)) => store.from(run, b.at),
+                        _ => None,
+                    };
+                    (e, from)
+                })
+                .collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let probed = in_parallel(chunk.len(), threads, |i| {
+                let (e, from) = &chunk[i];
+                let observer = self.params.bounds.observer?;
+                let branch = e.branch?;
+                let shift = branch.kind == 1 && matches!(branch.id, EventId::Wake { .. });
+                shift.then(|| probe(target, observer, &e.script, branch, from.as_ref()))
+            });
+            for ((e, from), probed) in chunk.into_iter().zip(probed) {
+                if let Some(Probed::Point(point)) = probed.transpose()? {
+                    let parent = e.parent.expect("a child");
+                    let key = (parent, e.branch.expect("a child"), point);
+                    if self.points.contains(&key) || !points.insert(key) {
+                        folded += 1;
+                        continue;
+                    }
+                }
+                jobs.push((e, from));
+            }
+        }
         let outputs = run_all(target, &self.params.bounds, store_params, &jobs, threads)?;
-        self.frontier = ranked.into_iter().skip(n).map(|(_, e)| e).collect();
-        let new = self.frontier.len();
+        self.frontier = ranked.collect();
+        self.points.append(&mut points);
+        self.folded += folded;
         for output in outputs {
             let run = self.explored.len();
             self.explored.push(output.explored);
@@ -479,54 +515,9 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
                     .insert(run, Arc::new(output.observations));
             }
         }
-        if let Some(observer) = self.params.bounds.observer {
-            self.fold(target, store, observer, new, threads)?;
-        }
         self.rounds += 1;
-        self.taken += n as u64;
+        self.taken += jobs.len() as u64;
         store.prune(&self.frontier, store_params.memory);
-        Ok(())
-    }
-
-    /// Drops each shift child from `new` on whose preemption point an earlier sibling
-    /// has (`docs/m6-design.md` §7.6), probing each from its parent's checkpoint.
-    fn fold<G: Guide<Item = I>>(
-        &mut self,
-        target: &Target<'_, G>,
-        store: &Store,
-        observer: (u32, Phase),
-        new: usize,
-        threads: usize,
-    ) -> Result<(), EngineError> {
-        let shifts: Vec<usize> = (new..self.frontier.len())
-            .filter(|&i| {
-                self.frontier[i]
-                    .branch
-                    .is_some_and(|b| b.kind == 1 && matches!(b.id, EventId::Wake { .. }))
-            })
-            .collect();
-        let probed = in_parallel(shifts.len(), threads, |j| {
-            let e = &self.frontier[shifts[j]];
-            let branch = e.branch.expect("a child");
-            let from = e.parent.and_then(|run| store.from(run, branch.at));
-            probe(target, observer, &e.script, branch, from.as_ref())
-        });
-        let mut seen = BTreeSet::new();
-        let mut dropped = BTreeSet::new();
-        for (&i, probed) in shifts.iter().zip(probed) {
-            if let Probed::Point(point) = probed? {
-                let e = &self.frontier[i];
-                if !seen.insert((e.parent, e.branch, point)) {
-                    dropped.insert(i);
-                }
-            }
-        }
-        self.folded += dropped.len() as u64;
-        let mut i = 0;
-        self.frontier.retain(|_| {
-            i += 1;
-            !dropped.contains(&(i - 1))
-        });
         Ok(())
     }
 
@@ -546,7 +537,8 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
 
     /// Appends the canonical encoding of the state: the format, the parameters, the
     /// frontier in its order, the explored scripts, the coverage ascending, the rounds,
-    /// the scripts taken, and the shifts folded. The store is not part of it.
+    /// the scripts taken, the shifts folded, and the preemption points ascending. The
+    /// store is not part of it.
     pub fn encode<G: Guide<Item = I>>(&self, guide: &G, e: &mut Encoder) {
         e.str(STATE_FORMAT);
         let b = &self.params.bounds;
@@ -604,6 +596,15 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         e.u64(self.rounds);
         e.u64(self.taken);
         e.u64(self.folded);
+        e.len(self.points.len());
+        for &(parent, branch, point) in &self.points {
+            e.len(parent);
+            encode_branch(Some(branch), e);
+            e.bool(point.is_some());
+            if let Some(point) = point {
+                e.u64(point);
+            }
+        }
     }
 
     /// The canonical bytes of the state.
@@ -705,6 +706,21 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
         if usize::try_from(taken).ok() != Some(explored.len()) {
             return Err(invalid("the scripts taken"));
         }
+        let count = d.len()?;
+        let mut points = BTreeSet::new();
+        for _ in 0..count {
+            let parent = d.len()?;
+            let branch = decode_branch(d)?.filter(|_| parent < explored.len());
+            let Some(branch) = branch else {
+                return Err(invalid("a preemption point's parent"));
+            };
+            let point = if d.bool()? { Some(d.u64()?) } else { None };
+            let key = (parent, branch, point);
+            if points.last().is_some_and(|last| *last >= key) {
+                return Err(invalid("the preemption points"));
+            }
+            points.insert(key);
+        }
         Ok(Search {
             params,
             frontier,
@@ -713,6 +729,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
             rounds,
             taken,
             folded,
+            points,
         })
     }
 
@@ -729,7 +746,7 @@ impl<I: Clone + Ord + Send + Sync + Debug> Search<I> {
 }
 
 /// The format of a saved search state.
-const STATE_FORMAT: &str = "systemscope-search-3";
+const STATE_FORMAT: &str = "systemscope-search-4";
 
 /// Why a decoded search state is not one a search reaches.
 fn invalid(what: &'static str) -> DecodeError {

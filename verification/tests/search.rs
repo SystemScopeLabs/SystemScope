@@ -610,7 +610,7 @@ fn a_run_past_the_event_limit_is_truncated_and_extended_where_it_ran() {
 
 /// The state's canonical bytes after the whole `mixed(2, 2)` search under `Counts`, a
 /// committed expectation: the same on every host.
-const EXPECTED_STATE: &str = "ec09d643a6d56b51d1b3ad383612645fb97ee300df858187d79b8e11e3a0e5e5";
+const EXPECTED_STATE: &str = "1bffd1dadd79322e94da8c697a4c165e946c9718f4a7143f400f4cbe1b72bdda";
 
 #[test]
 fn a_search_resumed_at_every_round_boundary_reports_as_an_uninterrupted_one() {
