@@ -194,6 +194,17 @@ fn an_empty_copy_is_rejected() {
 }
 
 #[test]
+fn a_copy_whose_end_overflows_is_rejected() {
+    let mut p = plan();
+    let copy = p.images[0].image.segments[0].pages[0]
+        .copy
+        .as_mut()
+        .unwrap();
+    (copy.page_offset, copy.file_offset, copy.len) = (u32::MAX, 0, 1);
+    assert_eq!(image_rule(&p), Some("a copy leaves its page or the file"));
+}
+
+#[test]
 fn a_snapshot_of_another_plan_is_rejected() {
     let a = plan();
     let b = plan_of(&[two_segment(&[0x0000_0013], b"OTHER", 0)]);

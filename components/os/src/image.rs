@@ -377,7 +377,10 @@ impl BootImage {
                 }
                 last = Some(p.va);
                 if let Some(c) = p.copy {
-                    let in_page = c.len != 0 && c.page_offset.checked_add(c.len) <= Some(page);
+                    let in_page = c.len != 0
+                        && c.page_offset
+                            .checked_add(c.len)
+                            .is_some_and(|end| end <= page);
                     let in_file = c
                         .file_offset
                         .checked_add(c.len)
