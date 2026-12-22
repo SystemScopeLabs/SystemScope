@@ -305,19 +305,20 @@ impl<T> Scheduler<T> {
         let same_phase = self
             .last_dispatched
             .is_some_and(|last| last.tick == next.tick && last.phase == next.phase);
-        let count = if same_phase {
-            self.dispatched_in_phase + 1
+        let before = if same_phase {
+            self.dispatched_in_phase
         } else {
-            1
+            0
         };
-        if count > self.config.max_events_per_phase {
+        // Compared before counting: a restored count may be at `u64::MAX`.
+        if before >= self.config.max_events_per_phase {
             return Err(SimError::SameTickLivelock {
                 tick: next.tick,
                 phase: next.phase,
                 limit: self.config.max_events_per_phase,
             });
         }
-        Ok(count)
+        Ok(before + 1)
     }
 
     /// Captures the full state, with the queue sorted by key.
@@ -408,11 +409,13 @@ impl<T> Scheduler<T> {
                 return Err(SchedulerRestoreError::ObservePhaseEvent(key));
             }
             let before = |last: EventKey| {
-                if picking {
-                    (key.tick, key.phase) < (last.tick, last.phase) || key.sequence == last.sequence
+                let behind = if picking {
+                    (key.tick, key.phase) < (last.tick, last.phase)
                 } else {
                     key <= last
-                }
+                };
+                // Its counter is the cursor's alone, however late the event is.
+                behind || counter(key.sequence) == counter(last.sequence)
             };
             if last_dispatched.is_some_and(before) {
                 return Err(SchedulerRestoreError::EventBeforeCursor(key));
@@ -604,6 +607,30 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_count_at_an_unbounded_limit_livelocks_instead_of_overflowing() {
+        let at = |sequence| EventKey {
+            tick: Tick(5),
+            phase: Phase::Complete,
+            sequence,
+        };
+        let config = SchedulerConfig {
+            max_events_per_phase: u64::MAX,
+            ..SchedulerConfig::default()
+        };
+        let snapshot = SchedulerSnapshot {
+            last_dispatched: Some(at(0)),
+            dispatched_in_phase: u64::MAX,
+            next_sequence: 2,
+            queue: vec![Event {
+                key: at(1),
+                payload: 0u32,
+            }],
+        };
+        let mut s = Scheduler::restore(config, snapshot).unwrap();
+        assert!(matches!(s.pop(), Err(SimError::SameTickLivelock { .. })));
+    }
+
+    #[test]
     fn restore_rejects_impossible_states() {
         let key = |tick, phase, sequence| EventKey {
             tick: Tick(tick),
@@ -638,6 +665,15 @@ mod tests {
             restore(ahead),
             Err(SchedulerRestoreError::SequenceNotYetAssigned(10))
         );
+
+        // The cursor's counter was used: no later event carries it again, in either mode.
+        let mut reused = base.clone();
+        reused.queue.push(ev(key(8, Phase::Request, 3)));
+        assert!(matches!(
+            restore(reused.clone()),
+            Err(SchedulerRestoreError::EventBeforeCursor(_))
+        ));
+        assert!(Scheduler::restore_scripted(SchedulerConfig::default(), reused).is_err());
 
         let mut behind = base.clone();
         behind.queue.push(ev(key(5, Phase::Transfer, 5)));
