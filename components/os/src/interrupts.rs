@@ -540,8 +540,7 @@ impl M5Stage {
                 let (addr, value) = [
                     (m5.irqc.base + IRQC_ENABLE, m5.sources()),
                     (config.blk.base + IRQ_ENABLE, 1),
-                    // COMPARE is at offset 0.
-                    (m5.timer.base, m5.slice),
+                    (m5.timer.base, m5.slice), // COMPARE is at offset 0.
                     (m5.timer.base + TIMER_CONTROL, TIMER_ENABLE | TIMER_PERIODIC),
                 ]
                 .get(step - SHARED_ZERO_STEPS)
