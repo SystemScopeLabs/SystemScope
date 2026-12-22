@@ -1943,7 +1943,8 @@ fn proc_op(
             level,
         } => {
             let (buffer, space, expected) = syscall_space(config, model, buffer, false)?;
-            let va = buffer.page_va(pages.len());
+            // Clamped: a count past the buffer is refused below, and has no next page.
+            let va = buffer.page_va(pages.len().min(buffer.pages() - 1));
             let table_ok = match level {
                 1 => table == space.root,
                 0 => space.table_for(va) == Some(table),
@@ -1967,7 +1968,9 @@ fn proc_op(
             done,
         } => {
             let (buffer, _, expected) = syscall_space(config, model, buffer, false)?;
-            if pages != expected || !buffer.is_chunk_start(done) {
+            // `expected` stops at the first unmapped page, and the output needs every page.
+            let whole = pages.len() == buffer.pages();
+            if !whole || pages != expected || !buffer.is_chunk_start(done) {
                 return Err(invalid(
                     "modeled kernel: output that is not the running process's buffer",
                 ));
@@ -2104,7 +2107,8 @@ fn m5_stage(config: &KernelConfig, model: &Model, stage: M5Stage) -> Result<M5St
         } => {
             let raw = (buffer.sepc, buffer.buf, buffer.n);
             let (buffer, space, expected) = syscall_space(config, model, raw, true)?;
-            let va = buffer.page_va(pages.len());
+            // Clamped: a count past the buffer is refused below, and has no next page.
+            let va = buffer.page_va(pages.len().min(buffer.pages() - 1));
             let table_ok = match level {
                 1 => *table == space.root,
                 0 => space.table_for(va) == Some(*table),

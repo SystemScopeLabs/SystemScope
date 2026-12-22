@@ -989,3 +989,36 @@ fn m5_config_rules_against_the_kernel_config_and_layout() {
     assert!(!ok(va(0x1000_0000), &c, &high), "the MMIO slot");
     assert!(!ok(va(0x8000_0000), &c, &high), "the kernel slot");
 }
+
+#[test]
+fn a_blk_read_walk_past_the_address_space_is_refused_not_a_panic() {
+    let mut h = booted(1);
+    let files = vec![prog()];
+    let fresh = || {
+        ModeledKernel::with_processes_m5(procs::config(), procs::plan_of(&files), m5_config())
+            .unwrap()
+    };
+    h.write_frame(8, TEXT, 0, 0, 1);
+    let f = u64::from(TRAP_FRAME);
+    for (at, value) in [(0x24, 1), (0x28, BUF), (0x40, BLK_READ)] {
+        h.mem.set_word(f + at, value);
+    }
+    h.enter(TRAP_FRAME).unwrap();
+    let mut refused = 0;
+    loop {
+        // Every boundary's buffer address, moved to the last page of the address space.
+        let bytes = snapshot_of(&h.k);
+        for i in 0..bytes.len() - 3 {
+            if bytes[i..i + 4] == BUF.to_le_bytes() {
+                let mut bad = bytes.clone();
+                bad[i..i + 4].copy_from_slice(&0xFFFF_F000u32.to_le_bytes());
+                refused += usize::from(restore_into(&mut fresh(), &bad).is_err());
+            }
+        }
+        h.issue().unwrap();
+        if h.respond().unwrap() {
+            break;
+        }
+    }
+    assert!(refused > 0);
+}

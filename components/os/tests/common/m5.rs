@@ -303,7 +303,7 @@ impl M5Harness {
         Ok(())
     }
 
-    fn issue(&mut self) -> Result<(), &'static str> {
+    pub fn issue(&mut self) -> Result<(), &'static str> {
         self.ctx
             .wake(&mut self.k, ISSUE, Phase::Request)
             .map_err(fault_text)?;
@@ -324,7 +324,7 @@ impl M5Harness {
         Ok(())
     }
 
-    fn respond(&mut self) -> Result<bool, &'static str> {
+    pub fn respond(&mut self) -> Result<bool, &'static str> {
         let resp = match self.pending.take().expect("a request is pending") {
             MemMsg::ReadReq { txn, addr, len } => {
                 let data = self

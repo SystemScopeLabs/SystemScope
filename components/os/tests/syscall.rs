@@ -1100,6 +1100,16 @@ fn restore_rejects_every_impossible_syscall_stage() {
             Box::new(|s| s.op.as_mut().unwrap().step = 1),
         ),
         (
+            // There is no next page to name: the buffer ends at 2^32.
+            "a walk past the last page of the address space",
+            Box::new(|s| {
+                if let Stage::Walk { buffer, pages, .. } = stage_mut(s) {
+                    *buffer = (buffer.0, 0xFFFF_F000, 512);
+                    pages.truncate(1);
+                }
+            }),
+        ),
+        (
             "working data before the read",
             Box::new(|s| s.op.as_mut().unwrap().data = vec![0; 4]),
         ),
@@ -1146,6 +1156,24 @@ fn restore_rejects_every_impossible_syscall_stage() {
             Box::new(|s| s.op.as_mut().unwrap().step = 17),
         ),
     ];
+    let unmapped: Vec<Mutant> = vec![(
+        "output from an unmapped page",
+        Box::new(|s| {
+            if let Stage::Output {
+                buffer,
+                pages,
+                done,
+            } = stage_mut(s)
+            {
+                *buffer = (buffer.0, DATA + 3 * 4096, 1);
+                pages.clear();
+                *done = 0;
+            }
+            let op = s.op.as_mut().unwrap();
+            op.step = 0;
+            op.data.clear();
+        }),
+    )];
     let returns: Vec<Mutant> = vec![
         (
             "a step past the sepc write",
@@ -1165,6 +1193,7 @@ fn restore_rejects_every_impossible_syscall_stage() {
         (&output, &both),
         (&walk0, &walks),
         (&output, &outputs),
+        (&output, &unmapped),
         (&ret, &returns),
     ] {
         for (why, m) in group {
