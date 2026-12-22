@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: always
+  NEXTEST_PROFILE: mutants
   # Set on a pull request: mutate only its changes, the merge commit against the base.
   DIFF: ${{ github.event_name == 'pull_request' && 'true' || '' }}
 jobs:
