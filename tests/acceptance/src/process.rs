@@ -59,7 +59,10 @@ impl ProcessRun {
                 events: u("events")?,
                 state: digest("state")?,
                 execution: digest("execution")?,
-                trace: Some(digest("trace")?),
+                trace: match v["trace"].as_str() {
+                    Some("") => None,
+                    _ => Some(digest("trace")?),
+                },
             },
         })
     }
@@ -67,16 +70,23 @@ impl ProcessRun {
 
 /// Starts `count` `m0-run` processes for `seed` at once and collects their reports.
 pub fn run_in_processes(exe: &Path, seed: u64, count: usize) -> Result<Vec<ProcessRun>, String> {
-    let children = (0..count)
-        .map(|_| {
-            Command::new(exe)
-                .arg(format!("{seed:#x}"))
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("cannot start {}: {e}", exe.display()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    children
+    let mut children = Vec::with_capacity(count);
+    let mut failed = None;
+    for _ in 0..count {
+        match Command::new(exe)
+            .arg(format!("{seed:#x}"))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => children.push(child),
+            Err(e) => {
+                failed = Some(format!("cannot start {}: {e}", exe.display()));
+                break;
+            }
+        }
+    }
+    // Every started child is waited for before a failure returns: none outlives this call.
+    let runs: Vec<Result<ProcessRun, String>> = children
         .into_iter()
         .map(|child| {
             let out = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -85,7 +95,11 @@ pub fn run_in_processes(exe: &Path, seed: u64, count: usize) -> Result<Vec<Proce
             }
             ProcessRun::parse(&String::from_utf8_lossy(&out.stdout))
         })
-        .collect()
+        .collect();
+    match failed {
+        Some(e) => Err(e),
+        None => runs.into_iter().collect(),
+    }
 }
 
 /// AT-1 step 1: at least two runs, each from its own process other than this one, all
@@ -133,6 +147,9 @@ mod tests {
         let r = run(12);
         assert_eq!(ProcessRun::parse(&format!("{}\n", r.to_line())), Ok(r));
         assert!(ProcessRun::parse("{}").is_err());
+        let mut untraced = run(12);
+        untraced.digests.trace = None;
+        assert_eq!(ProcessRun::parse(&untraced.to_line()), Ok(untraced));
     }
 
     #[test]
