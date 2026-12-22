@@ -407,6 +407,10 @@ jobs:
       - name: Check the ${{ matrix.from }} result and resume its snapshot
         run: cargo xtask m5-golden check target/m5-foreign
       # docs/m5-design.md §18: the minimized reproducers, as M4's.
+      # Only the downloaded bundles: the cache may restore an earlier run's.
+      - name: Clear earlier foreign M5 reproducers
+        shell: bash
+        run: rm -rf target/m5-repro-foreign
       - uses: actions/download-artifact@v8
         with:
           name: m5-repro-${{ matrix.from }}
