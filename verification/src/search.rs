@@ -1286,9 +1286,9 @@ fn runtime(b: &RuntimeBackend) -> &systemscope_runtime::runtime::Runtime {
 /// How `recording` compares with the reference, as M5 judges.
 fn judge<G>(target: &Target<'_, G>, recording: &Recording) -> Class {
     match compare_recordings(&target.plan, &target.reference, recording) {
+        // A failed side whose streams agree is an `Err`, never a comparison.
         Ok(Verdict::Compared(c)) => match &c.primary {
-            StreamResult::Agree { .. } if c.failures.is_empty() => Class::Agreed,
-            StreamResult::Agree { .. } => Class::Failed(format!("{:?}", c.failures)),
+            StreamResult::Agree { .. } => Class::Agreed,
             StreamResult::Diverged { ordinal, .. } => Class::Diverged(*ordinal),
         },
         Ok(Verdict::Incomparable(why)) => Class::Failed(format!("incomparable: {why:?}")),
