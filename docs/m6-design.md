@@ -563,3 +563,9 @@ Made after R8's first campaign, so it is not a change fixed before a result, as 
 - **Result.** R8 is found at run 72, by the shift `((8, 79), -682)`, in 131 seconds on 4 threads of a local machine. The same script agrees on the unpatched scenario.
 - **What it leaves open.** The ranks of §23.7 and the timing of §23.9 were measured under the old order. R1–R3, R5, and the unpatched scenario are not measured under the new one, nor is the memory of keeping all of a cursor's parent's checkpoints.
 
+### 23.11 Revision 11: the Runs a Job Holds
+
+- **Measured.** The first campaign under revision 10 found R1, R2, R3, R5, and R8 at runs 64, 31, 37, 14, and 72. The other three jobs were cancelled at 6 hours: R6 after 5,169 runs, R7 after 5,449, and the unpatched scenario after 3,697, none with a finding. §23.9's 6,000 runs do not fit a job.
+- **Budget.** Every search takes at most 3,000 runs, within §23.9's limit. No required race is affected: the latest was found at run 72. A time limit instead would make the scripts run, and so the report of the unpatched scenario, differ between machines.
+- **What M6 does not claim.** That R6 and R7 are not found under this order: they were searched to 5,169 and 5,449 runs once, and are searched to 3,000 from here.
+

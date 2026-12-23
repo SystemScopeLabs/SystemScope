@@ -19,8 +19,9 @@ use crate::m5::verify::{JITTER_LINKS, config, defective_backend, defective_confi
 
 /// `B`, the scripts per round.
 pub const ROUND: usize = 8;
-/// The runs one subject's search may take: what one 6-hour CI job holds (§23.9).
-pub const RUNS: u64 = 6_000;
+/// The runs one subject's search takes: within §23.9's 6,000, and what a 6-hour CI job
+/// holds, a count so that every machine runs the same scripts (§23.11).
+pub const RUNS: u64 = 3_000;
 /// A checkpoint per slice of 8,000 cycles.
 const INTERVAL: u64 = 80_000_000;
 /// The most encoded bytes of checkpoints and observations kept between rounds.
