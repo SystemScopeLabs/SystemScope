@@ -22,3 +22,12 @@ rules for golden files, fixtures and mutants. `plan.md` and `docs/` have the des
 ## Reporting
 
 - Say what was checked and how, and what was not.
+
+## Before a push
+
+- A new or changed `decode` or `restore` gets a broken-input test in the same commit.
+- Moving or renaming a function: `grep` the old name in the mutant lists (`.cargo/mutants.toml`,
+  the workflows and the `equivalent-mutants` files) and fix them in the same commit.
+- Run `cargo mutants --in-diff` on the branch's diff against `main`. It does not see
+  `../contracts` from a copy, so add `--in-place`, and check `git status` after it.
+- A new CI job that may run long: run it short first and time it.
