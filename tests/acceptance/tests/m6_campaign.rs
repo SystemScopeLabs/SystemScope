@@ -5,6 +5,7 @@ use systemscope_acceptance::m5::Fixture;
 use systemscope_acceptance::m5::campaign::Subject;
 use systemscope_acceptance::m5::races::Race;
 use systemscope_acceptance::m6::campaign::{Outcome, RUNS, SUBJECTS, required, search};
+use systemscope_acceptance::m6::findings::pinned;
 use systemscope_rv32::workspace_root;
 use systemscope_verify::search::Class;
 
@@ -35,6 +36,9 @@ fn campaign() {
     if subject.0.is_none() {
         assert_eq!(outcome.finding, None, "the unpatched scenario agrees");
     } else if required(subject) {
-        assert!(outcome.finding.is_some(), "{name} is not found");
+        let found = outcome.finding.map(|f| f.script);
+        let found = found.unwrap_or_else(|| panic!("{name} is not found"));
+        let pin = pinned().into_iter().find(|p| Some(p.race) == subject.0);
+        assert_eq!(Some(found), pin.map(|p| p.script), "{name}");
     }
 }

@@ -218,6 +218,9 @@ jobs:
       # matches a fresh run.
       - name: M6.3 schedule exploration witnesses
         run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m6_witnesses
+      # M6.4: each pinned finding is located by M4 and agrees unpatched.
+      - name: M6.4 pinned findings
+        run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m6_findings
       # M6.4: the campaign that takes minutes; m6-campaign.yml runs the others.
       - name: M6.4 campaign smoke test
         run: cargo nextest run -p systemscope-acceptance --locked --profile ci --no-fail-fast --test m6_campaign
