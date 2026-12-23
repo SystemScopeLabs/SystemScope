@@ -569,3 +569,20 @@ Made after R8's first campaign, so it is not a change fixed before a result, as 
 - **Budget.** Every search takes at most 3,000 runs, within §23.9's limit. No required race is affected: the latest was found at run 72. A time limit instead would make the scripts run, and so the report of the unpatched scenario, differ between machines.
 - **What M6 does not claim.** That R6 and R7 are not found under this order: they were searched to 5,169 and 5,449 runs once, and are searched to 3,000 from here.
 
+### 23.12 The Comparison with M5 (§10)
+
+The search's runs to first finding, under the frozen bounds on `m5-reference`, beside how many of M5's seeds 0–31 diverge (`tests/verification/coverage/m5-campaign.json` for R1–R5; R6–R8 measured once with the same seeds and judge).
+
+| Race | Search: first finding | M5 A: diverged of 32 | M5 B: diverged of 32 |
+|---|---|---|---|
+| R1 `counter-unlocked` | run 64 | 32 | 23 |
+| R2 `peterson-turn` | run 31 | 19 | 14 |
+| R3 `mailbox-data-first` | run 37 | 27 | 20 |
+| R5 `kernel-wake-lost` | run 14 | 27 | 26 |
+| R6 `handoff-flag-first` | none in 5,169 runs | 0 | 0 |
+| R7 `peterson-order` | none in 5,449 runs | 0 | 0 |
+| R8 `tie-defect` | run 72 | 4 (2 more failed) | 15 (2 more failed) |
+
+- **What it shows.** The search found no race that M5's seeds miss, and on R1–R5 and R8 a seeded campaign reaches a finding in fewer runs. What the search adds is a finding of one deviation within stated bounds, and the count of what it ran.
+- **What it does not show.** The first diverging seed of each mechanism was not recorded for a like-for-like count of runs.
+
