@@ -20,14 +20,15 @@ nobody has checked.
 | 2026-11-19 | The weekly full mutation sweep is dropped; pull requests are gated on their changed lines, and the full sweep runs on demand. | 26 of the last 30 weekly runs had failed and nobody took up their findings; each cost 20 shards of up to 2.5 hours. |
 | 2026-12-22 | M6's search must find R1–R3, R5, and R8; R6 and R7 pass by their pinned witnesses; a race's search gets at most one 6-hour CI job and 6,000 runs (m6-design §23.9). | The design itself says a budgeted search does not find R7. |
 
-## Before or during M6.4
+## Before the M6.8 exit audit
 
 | Item | State |
 |---|---|
 | Checkpoints captured during a search round are not held to the memory budget until the round ends | read |
 | `OrderReader` keeps every dispatch since the oldest pending wake's scheduling (`runtime/src/orders.rs`) | read, cost unmeasured |
 | The search's process memory is several times its encoded budget (`docs/m6-design.md` §23) | measured |
-| The guide's coverage stops growing within about 10 runs while the scored queue keeps growing, so half of every round goes to it for no new coverage (§23.10) | measured on R8 |
+| The guide's coverage stops growing within about 10 runs while the scored queue keeps growing, so half of every round goes to it for no new coverage (§23.10) | measured on R8; take at M6.5 |
+| The every-event resume of `m5-reference` under each race's witness (`docs/m6-design.md` §15) has no test; take at M6.6 | read |
 
 ## Code
 
