@@ -28,8 +28,6 @@ nobody has checked.
 | `OrderReader` keeps every dispatch since the oldest pending wake's scheduling (`runtime/src/orders.rs`) | read, cost unmeasured |
 | The search's process memory is several times its encoded budget (`docs/m6-design.md` §23) | measured |
 | The guide's coverage stops growing within about 10 runs while the scored queue keeps growing, so half of every round goes to it for no new coverage (§23.10) | measured on R8 |
-| No campaign runs m2's or m3's references for false positives (§22) | read |
-| A campaign's findings are not located with M4, minimized, or replayed (§22) | read |
 
 ## Code
 

@@ -586,3 +586,8 @@ The search's runs to first finding, under the frozen bounds on `m5-reference`, b
 - **What it shows.** The search found no race that M5's seeds miss, and on R1–R5 and R8 a seeded campaign reaches a finding in fewer runs. What the search adds is a finding of one deviation within stated bounds, and the count of what it ran.
 - **What it does not show.** The first diverging seed of each mechanism was not recorded for a like-for-like count of runs.
 
+### 23.13 The False Positive Check on m2 and m3 (§22)
+
+- **Scripts.** The first 300 the search would take on each of `m2-reference` and the two disks of `m3-reference`: the root's children in its order, one deviation, `D` = 2, every link in scope. Neither platform has an asynchronous component, so none is a shift. No bounds are exhausted.
+- **Judges.** Each platform's own, as §6 says. All 900 runs pass.
+
