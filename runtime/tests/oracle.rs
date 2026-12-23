@@ -1250,3 +1250,63 @@ fn bounds_past_what_a_count_holds_saturate_instead_of_overflowing() {
     assert_eq!(shift_of(&shifted, first + max - 1), Some(-i64::MAX));
     assert_eq!(shift_of(&shifted, first + max), Some(1));
 }
+
+/// §23.10's order, computed from `get`'s: a pick, a delay, and a shift in turn while each
+/// kind has one left, each kind's in coprime steps of the golden ratio.
+fn expected_order(kids: &Children) -> Vec<Script> {
+    let mut kinds: [Vec<Script>; 3] = Default::default();
+    for child in kids.iter() {
+        let s = child.script;
+        let kind = if !s.picks.is_empty() {
+            0
+        } else if !s.delays.is_empty() {
+            1
+        } else {
+            2
+        };
+        kinds[kind].push(s);
+    }
+    let kinds = kinds.map(|list| {
+        let n = list.len();
+        if n == 0 {
+            return list;
+        }
+        let gcd = |mut a: usize, mut b: usize| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let mut stride = (n * 618_033_988_749_895 / 1_000_000_000_000_000).max(1);
+        while gcd(stride, n) != 1 {
+            stride += 1;
+        }
+        (0..n).map(|t| list[t * stride % n].clone()).collect()
+    });
+    let longest = kinds.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest)
+        .flat_map(|turn| kinds.iter().filter_map(move |k| k.get(turn).cloned()))
+        .collect()
+}
+
+#[test]
+fn a_search_takes_each_kind_in_turn_spread_over_the_run() {
+    let topology = crossing();
+    let (rec, _) = record(&topology, &Script::default());
+    for (delay, shift) in [(0, 1), (1, 0), (1, 1), (2, 3), (5, 1), (1, 8)] {
+        let bounds = Bounds {
+            deviations: 1,
+            delay,
+            shift,
+            scope: LinkSet(u128::MAX),
+            asynchronous: (0..8).collect(),
+            observer: None,
+        };
+        let kids = Children::new(&Script::default(), None, &rec, &bounds).unwrap();
+        let taken: Vec<Script> = (0..kids.len())
+            .map(|n| kids.nth(n).unwrap().script)
+            .collect();
+        assert_eq!(taken, expected_order(&kids), "D {delay}, E {shift}");
+        assert_eq!(kids.nth(kids.len()), None);
+    }
+}

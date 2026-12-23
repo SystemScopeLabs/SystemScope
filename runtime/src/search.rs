@@ -179,16 +179,19 @@ impl Children {
         }
         // The kinds take turns; one with none left drops out.
         let (mut left, mut taken) = (n, 0);
-        let (kind, turn) = loop {
+        let (mut kind, mut turn) = (0, 0);
+        // At most one pass for each kind that drops out.
+        for _ in 0..3 {
             let live: Vec<usize> = (0..3).filter(|&k| of(k) > taken).collect();
             let fewest = live.iter().map(|&k| of(k)).min()?;
             let turns = (fewest - taken).saturating_mul(live.len());
             if left < turns {
-                break (live[left % live.len()], taken + left / live.len());
+                (kind, turn) = (live[left % live.len()], taken + left / live.len());
+                break;
             }
             left -= turns;
             taken = fewest;
-        };
+        }
         let j = spread(turn, of(kind));
         let points = &self.kinds[kind];
         let at = points.partition_point(|&(_, end)| end <= j);
@@ -208,16 +211,18 @@ impl Children {
 /// the golden ratio of `n`, made coprime to `n` so that each comes once.
 fn spread(turn: usize, n: usize) -> usize {
     let gcd = |mut a: usize, mut b: usize| {
-        while b > 0 {
+        // Euclid ends within 92 steps on 64 bits; bounded so that it cannot spin.
+        for _ in 0..92 {
+            if b == 0 {
+                break;
+            }
             (a, b) = (b, a % b);
         }
         a
     };
-    let mut stride = ((n as u128 * 0x9E37_79B9_7F4A_7C15) >> 64) as usize;
-    stride = stride.max(1);
-    while gcd(stride, n) != 1 {
-        stride += 1;
-    }
+    let golden = (((n as u128 * 0x9E37_79B9_7F4A_7C15) >> 64) as usize).max(1);
+    // `n - 1` is coprime to `n`, so only `n = 1` finds none here.
+    let stride = (golden..n).find(|&s| gcd(s, n) == 1).unwrap_or(1);
     (turn as u128 * stride as u128 % n as u128) as usize
 }
 
