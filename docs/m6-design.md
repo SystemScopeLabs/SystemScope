@@ -434,7 +434,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 | **M6.1** | complete | Scripted schedules: identities and counts, scripted ranks and delays, admissibility, the `perturbation.bin` tags, the snapshot format (O2), fork; the empty script checked against the unscripted run; identity proven on every M0–M5 golden | code, tests |
 | **M6.2** | complete | Shifts (§7.6) in scripts, `perturbation.bin`, and snapshots; picks in place of M6.1's group orders (§7.2); choice points, the independent oracle on synthetic topologies, the feasibility gate (§9.7); R6–R8 fixtures and their witnesses (O4) | code, tests, fixtures |
 | **M6.3** | complete | The search: enumeration, classification, rounds, budgets, checkpoints, resumption; revision 6's preemption points, probes, and frontier order (§23.6); revision 8's derived frontier (§23.8); domain bounds frozen (O1), placement (O3), no full exhaustion (O6) | code, CI |
-| **M6.4** | planned | Campaigns: `B`, budgets, checkpoints, and references (O1); R1–R3, R5, and R8 found and R6 and R7 reported (§23.9), the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
+| **M6.4** | complete | Campaigns: `B`, budgets, checkpoints, and references (O1); R1–R3, R5, and R8 found and R6 and R7 reported (§23.9), the unpatched scenario agreeing on every run, findings pinned, the comparison with M5's campaigns | code, CI |
 | **M6.5** | planned | Schedule coverage and coverage-guided order; the report blessed (O5) | code, CI |
 | **M6.6** | planned | Schedule minimization, evidence, and cross-OS reproducers | code, CI |
 | **M6.7** | planned | Source mutants of the M6 paths; the weekly search | code, CI |
@@ -601,4 +601,6 @@ The search's runs to first finding, under the frozen bounds on `m5-reference`, b
 ### 23.15 The Campaigns' Settings (O1)
 
 For `m5-reference` (`tests/acceptance/src/m6/campaign.rs`): `B` = 8; 3,000 runs a search (§23.11), with the backend's event limit per run; a checkpoint interval of 80,000,000 ticks, one slice of 8,000 cycles; 1 GiB of encoded checkpoints and observations; and one reference per subject, with no A override. A search stops after the round with its first finding, or at its run budget, and reports the runs taken, the shifts folded, whether it exhausted its bounds, and the frontier left.
+
+The campaigns at these settings (CI run 51211295196 at `6fe7471`, ubuntu): R1, R2, R3, R5, and R8 were each found, as pinned. R6, R7, and the unpatched scenario each took 3,001 runs, the reference and 3,000 more, folded 2 shifts, found nothing, and did not exhaust their bounds. Their jobs took about 3 hours 16 minutes for R6 and R7 and 4 hours 15 minutes for the unpatched scenario. That run predates the report of the frontier left.
 
