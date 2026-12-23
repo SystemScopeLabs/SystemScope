@@ -2,7 +2,7 @@
 
 > Status: Draft for the M6.0 freeze · Parent: [plan.md](../plan.md) · Builds on: [m5-design.md](m5-design.md), [m4-design.md](m4-design.md), [m0-design.md](m0-design.md)
 
-This document is the design of M6. Items marked **(open)** are decided at the step §21 names, without changing a frozen decision. Revisions 2 and 3 of the draft answer the M6.0 design audit and its review, revision 4 adds shifts of asynchronous wakes after R6's witness search, revision 5 replaces group orders with picks after the oracle's design, revision 6 classifies shifts by their preemption points and ranks the frontier by score before depth after R6's measured windows, and revision 7 counts a preemption point in the observer's sampling phase after the points' measured cost. Revision 9 fixes, before any campaign, which races the search must find, and revision 10 changes the order scripts are run in after the first campaign missed R8 (§23).
+This document is the design of M6. Items marked **(open)** are decided at the step §21 names, without changing a frozen decision. Revisions 2 and 3 of the draft answer the M6.0 design audit and its review, revision 4 adds shifts of asynchronous wakes after R6's witness search, revision 5 replaces group orders with picks after the oracle's design, revision 6 classifies shifts by their preemption points and ranks the frontier by score before depth after R6's measured windows, and revision 7 counts a preemption point in the observer's sampling phase after the points' measured cost. Revision 9 fixes, before any campaign, which races the search must find, revision 10 changes the order scripts are run in after the first campaign missed R8, revision 11 lowers the runs a search takes to what a job holds, and revision 12 records that a shift finds R8 too (§23).
 
 ---
 
@@ -331,7 +331,7 @@ M5's races have wide windows: each diverged for 14 to 32 of 32 seeds under A or 
 
 R6 replaces the first draft's DMA race, which cannot occur: the kernel commands only the head of its request queue and issues the next command after completing the current one, so two completions are never outstanding (`components/os/src/interrupts.rs`). R8 is a defect flag, appended to the bus's snapshot only when set, so every golden is unchanged. Its device and transition were frozen at M6.2 from the reference run (§9.7, O4). No `(tick, phase)` there holds a self-wake of a component and a message to it, the first draft's shape. The only pairs of events at one component that some order of their group puts either way round are three at the bus, 384 times each, in one repeating sequence: the DMA's write and the kernel's request in one `Request`, the two arbitration wakes they schedule in `Transfer`, and the two responses in a later `Complete`. The wakes carry one token and one state, so no defect can observe their order, and the responses carry no data a defect could corrupt on the DMA's side. So R8 is planted in the requests: in the reference order the DMA's write arrives first, and the defect never fires.
 
-That R8's two events are not moved directly does not mean no delay or shift can reorder them: moving another event can move when either is scheduled. So "only a pick finds R8" is a measured claim, not a construction. Link 5 is in the delay scope, so a delay of the DMA's write itself is among the scripts checked. Once the CI bounds are frozen (O1), every script of delays and shifts only within them runs on R8, and none may fail. If that domain within the CI bounds does not fit, the claim is stated for the scripts that ran, with the budget, and not beyond.
+That R8's two events are not moved directly does not mean no delay or shift can reorder them: moving another event can move when either is scheduled. So "only a pick finds R8" is a measured claim, not a construction. Link 5 is in the delay scope, so a delay of the DMA's write itself is among the scripts checked. Once the CI bounds are frozen (O1), every script of delays and shifts only within them runs on R8, and none may fail. If that domain within the CI bounds does not fit, the claim is stated for the scripts that ran, with the budget, and not beyond. The claim is false (§23.14).
 
 Before the bounds are frozen, each race has a **witness**: a hand-authored script, pinned with its fixtures, that fails with a stated `outcome` divergence, using the identities of §7.1. The witness shows the race is reachable in the domain, and the bounds are then chosen to include it. A race whose witness needs a reference with A overrides (§7.5) states them.
 
@@ -400,7 +400,7 @@ The minimized script is the side's `perturbation.bin` (§7.4), so the M4 bundle 
 - **Fork.** For every script of the oracle's bounds, and for each witness, a forked child's run, report, and snapshots equal the child run from its initial state. In the oracle, a child forked from each of its parent's tick boundaries before its branch point and recorded from there has the children it has from init.
 - **Rounds and resumption.** A search at 1, 2, and 4 workers, with a budget that expires mid-round, and interrupted and resumed at each round boundary, produces one report.
 - **Minimization.** Each result passes the final neighborhood check of §13.
-- **Planted bugs.** Each witness fails as pinned. R8 fails under no script of delays and shifts only within the CI bounds, or within the stated budget (§10). Every race is found within the CI bounds or budget, and the unpatched scenario agrees on every script the CI search runs.
+- **Planted bugs.** Each witness fails as pinned. R8 was to fail under no script of delays and shifts only (§10); a shift fails it (§23.14). Every race is found within the CI bounds or budget, and the unpatched scenario agrees on every script the CI search runs.
 - **Mutation.** Source mutants of the script layer, identities, shifts, admissibility, enumeration, fork, rounds, and minimization are judged against committed expectations: the oracle's orderings, each race's pinned finding and minimized script, and the unpatched scenario's script count within the CI bounds. Each mutant is detected or listed as equivalent with its reason.
 
 ## 18. Contracts (D12)
@@ -418,7 +418,7 @@ Picks, delays, shifts, and identities are runtime-internal, like C and B. Identi
 
 | # | Question | Decided at |
 |---|---|---|
-| O1 | The numerical bounds `k`, `D`, scope, `E` (frozen to the slice, §9.1), the asynchronous set, `B`, budgets, checkpoint interval and memory, and the references (A overrides) of each campaign, from the witnesses and the feasibility gate | M6.3: the domain bounds (§9.1); `B`, budgets, checkpoints, and references at M6.4 **(open)** |
+| O1 | The numerical bounds `k`, `D`, scope, `E` (frozen to the slice, §9.1), the asynchronous set, `B`, budgets, checkpoint interval and memory, and the references (A overrides) of each campaign, from the witnesses and the feasibility gate | M6.3: the domain bounds (§9.1); `B`, budgets, checkpoints, and references at M6.4 (§23.15) |
 | O2 | The scripted session's snapshot format version and byte layout | M6.1: version 5 (§7.4) |
 | O3 | Where the search lives: a library module beside the M4 engine, since M7 will display its results, or the acceptance crate with M5's campaigns | M6.3: split by dependency, the tree in the runtime, the driver in verification, and the campaigns in acceptance (§9.8) |
 | O4 | R8's device and transition | M6.2: the bus's request queueing (§10) |
@@ -584,10 +584,21 @@ The search's runs to first finding, under the frozen bounds on `m5-reference`, b
 | R8 `tie-defect` | run 72 | 4 (2 more failed) | 15 (2 more failed) |
 
 - **What it shows.** The search found no race that M5's seeds miss, and on R1–R5 and R8 a seeded campaign reaches a finding in fewer runs. What the search adds is a finding of one deviation within stated bounds, and the count of what it ran.
+- **Bounds and reference.** Every search ran under the frozen bounds of §9.1 against the reference with no A override. None exhausted them.
 - **What it does not show.** The first diverging seed of each mechanism was not recorded for a like-for-like count of runs.
 
 ### 23.13 The False Positive Check on m2 and m3 (§22)
 
 - **Scripts.** The first 300 the search would take on each of `m2-reference` and the two disks of `m3-reference`: the root's children in its order, one deviation, `D` = 2, every link in scope. Neither platform has an asynchronous component, so none is a shift. No bounds are exhausted.
 - **Judges.** Each platform's own, as §6 says. All 900 runs pass.
+
+### 23.14 Revision 12: a Shift Finds R8
+
+- **The claim.** §10 held that only a pick finds R8, as a claim to be measured: every script of delays and shifts within the CI bounds runs on R8, and none may fail. It was not measured before the campaigns.
+- **False.** The search's first finding on R8 is one shift of the timer, `((8, 79), -682)`: R8 diverges under it at `outcome` ordinal 12 and the unpatched scenario agrees (`tests/acceptance/tests/m6_findings.rs`). A shift moves when the kernel's request is made, and with it the order at the bus, which §10 had allowed for.
+- **What stands.** R8 is still a planted bug the search must find (§22), and its witness is still a pick that fails it. It no longer shows that a pick finds what no delay or shift can. No claim is made about delays: none that fails R8 is known.
+
+### 23.15 The Campaigns' Settings (O1)
+
+For `m5-reference` (`tests/acceptance/src/m6/campaign.rs`): `B` = 8; 3,000 runs a search (§23.11), with the backend's event limit per run; a checkpoint interval of 80,000,000 ticks, one slice of 8,000 cycles; 1 GiB of encoded checkpoints and observations; and one reference per subject, with no A override. A search stops after the round with its first finding, or at its run budget, and reports the runs taken, the shifts folded, whether it exhausted its bounds, and the frontier left.
 

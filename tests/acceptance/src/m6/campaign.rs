@@ -74,6 +74,8 @@ pub struct Outcome {
     pub folded: u64,
     /// Whether no script within the bounds is left.
     pub exhausted: bool,
+    /// The frontier left: the scripts found and not run (§9.1).
+    pub waiting: usize,
     /// The first finding; the search stops after its round.
     pub finding: Option<Finding>,
 }
@@ -158,6 +160,7 @@ pub fn search(
         taken: search.taken,
         folded: search.folded,
         exhausted: search.exhausted(),
+        waiting: search.waiting(),
         finding,
     })
 }
